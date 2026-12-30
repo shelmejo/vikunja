@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,13 +67,13 @@ func setupE2ETestEnv(ctx context.Context) (e *echo.Echo, err error) {
 	config.InitDefaultConfig()
 	config.ServicePublicURL.Set("https://localhost")
 	config.WebhooksEnabled.Set(true)
-	config.WebhooksAllowNonRoutableIPs.Set(true)
+	config.OutgoingRequestsAllowNonRoutableIPs.Set(true)
 
 	log.InitLogger()
 
 	files.InitTests()
 	user.InitTests()
-	models.SetupTests() //nolint:contextcheck
+	models.SetupTests() //nolint:contextcheck // SetupTests takes no context
 	keyvalue.InitStorage()
 
 	err = db.LoadFixtures()
@@ -102,8 +103,8 @@ func setupE2ETestEnv(ctx context.Context) (e *echo.Echo, err error) {
 	// Wait for the router to be ready before proceeding.
 	<-ready
 
-	e = routes.NewEcho()     //nolint:contextcheck
-	routes.RegisterRoutes(e) //nolint:contextcheck
+	e = routes.NewEcho()     //nolint:contextcheck // NewEcho takes no context
+	routes.RegisterRoutes(e) //nolint:contextcheck // RegisterRoutes takes no context
 	return
 }
 
@@ -125,9 +126,14 @@ func createRequest(e *echo.Echo, method string, payload string, queryParam url.V
 	return
 }
 
+// testSessionID is the sessions.yml fixture row of a fixture user; user JWTs need a live session.
+func testSessionID(u *user.User) string {
+	return "test-session-" + strconv.FormatInt(u.ID, 10)
+}
+
 // addUserTokenToContext creates a JWT for the user and sets it on the echo context
 func addUserTokenToContext(t *testing.T, u *user.User, c *echo.Context) {
-	token, err := auth.NewUserJWTAuthtoken(u, "test-session-id")
+	token, err := auth.NewUserJWTAuthtoken(u, testSessionID(u))
 	require.NoError(t, err)
 	tken, err := jwt.Parse(token, func(_ *jwt.Token) (interface{}, error) {
 		return []byte(config.ServiceSecret.GetString()), nil

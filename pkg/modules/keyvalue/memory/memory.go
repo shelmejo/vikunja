@@ -75,6 +75,22 @@ func (s *Storage) PutWithTTL(key string, value interface{}, ttl time.Duration) (
 	return nil
 }
 
+// Claim creates key unless it already exists.
+func (s *Storage) Claim(key string, ttl time.Duration) (claimed bool, err error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	s.expiredLocked(key)
+	if _, exists := s.store[key]; exists {
+		return false, nil
+	}
+
+	s.setLocked(key, int64(1))
+	s.expires[key] = time.Now().Add(ttl)
+	s.sweepExpiredLocked()
+	return true, nil
+}
+
 // Expiry is only evaluated on access, so keys nothing reads again would pile up.
 func (s *Storage) sweepExpiredLocked() {
 	if time.Since(s.lastSweep) < sweepInterval {
@@ -158,6 +174,28 @@ func (s *Storage) IncrBy(key string, update int64) (err error) {
 	}
 	s.store[key] = val + update
 	return nil
+}
+
+func (s *Storage) IncrByWithTTL(key string, update int64, ttl time.Duration) (int64, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	s.expiredLocked(key)
+
+	current, exists := s.store[key]
+	if !exists {
+		current = int64(0)
+	}
+	val, is := current.(int64)
+	if !is {
+		return 0, &e.ErrValueHasWrongType{Key: key, ExpectedValue: "int64"}
+	}
+
+	if _, has := s.expires[key]; !has {
+		s.expires[key] = time.Now().Add(ttl)
+	}
+	s.store[key] = val + update
+	return val + update, nil
 }
 
 // DecrBy decreases the value saved at key by the amount provided through update

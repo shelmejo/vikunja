@@ -15,13 +15,12 @@ import {
 	PROJECT_FIELDS,
 } from '@/helpers/filters'
 
-import {useLabelStore} from '@/stores/labels'
-import {useProjectStore} from '@/stores/projects'
-import UserService from '@/services/user'
-import ProjectUserService from '@/services/projectUsers'
-import type { IUser } from '@/modelTypes/IUser'
-import type { IProject } from '@/modelTypes/IProject'
-import type { ILabel } from '@/modelTypes/ILabel'
+import {useLabels} from '@/composables/useLabels'
+import {useProjects} from '@/composables/useProjects'
+import {searchProjectUsers, searchUsers} from '@/client/queries/userSearch'
+import type {User as IUser} from '@/client/generated'
+import type { Label } from '@/client/generated'
+import type {ProjectResponse} from '@/client/queries/projects'
 
 export interface FilterAutocompleteOptions {
 	projectId?: number
@@ -88,7 +87,7 @@ export function calculateReplacementRange(
 export interface AutocompleteItem {
 	id: number | string
 	title: string
-	item: ILabel | IUser | IProject
+	item: Label | IUser | ProjectResponse
 	fieldType: AutocompleteField
 	context: AutocompleteContext
 }
@@ -103,10 +102,8 @@ export default Extension.create<FilterAutocompleteOptions>({
 	},
 
 	addProseMirrorPlugins() {
-		const labelStore = useLabelStore()
-		const projectStore = useProjectStore()
-		const userService = new UserService()
-		const projectUserService = new ProjectUserService()
+		const {filterLabelsByQuery} = useLabels()
+		const projectList = useProjects()
 
 		let popupElement: HTMLElement | null = null
 		let component: VueRenderer | null = null
@@ -114,7 +111,8 @@ export default Extension.create<FilterAutocompleteOptions>({
 		let cleanupFloating: (() => void) | null = null
 		let suppressNextAutocomplete = false
 		let clickOutsideHandler: ((event: MouseEvent) => void) | null = null
-		let debounceTimer: NodeJS.Timeout | null = null
+		let debounceTimer: NodeJS.Timeout | undefined
+		let updateTimer: NodeJS.Timeout | undefined
 		let lastSelectionPosition = -1
 		let lastSelectionTime = 0
 
@@ -220,24 +218,19 @@ export default Extension.create<FilterAutocompleteOptions>({
 		const fetchSuggestions = async (autocompleteContext: AutocompleteContext, fieldType: AutocompleteField): Promise<SuggestionItem[]> => {
 			try {
 				if (fieldType === 'labels') {
-					return labelStore.filterLabelsByQuery([], autocompleteContext.search).filter((label): label is ILabel => label !== undefined) as SuggestionItem[]
+					return filterLabelsByQuery([], autocompleteContext.search) as SuggestionItem[]
 				}
 
 				if (fieldType === 'users') {
-
-					if (debounceTimer) {
-						clearTimeout(debounceTimer)
-					}
 
 					return new Promise((resolve) => {
 						debounceTimer = setTimeout(async () => {
 							let userSuggestions: SuggestionItem[]
 							try {
 								if (this.options.projectId) {
-									// @ts-expect-error - projectId is used for URL replacement but not part of IAbstract
-									userSuggestions = await projectUserService.getAll({projectId: this.options.projectId}, {s: autocompleteContext.search}) as SuggestionItem[]
+									userSuggestions = await searchProjectUsers(this.options.projectId, autocompleteContext.search) as SuggestionItem[]
 								} else {
-									userSuggestions = await userService.getAll({} as IUser, {s: autocompleteContext.search}) as SuggestionItem[]
+									userSuggestions = await searchUsers(autocompleteContext.search) as SuggestionItem[]
 								}
 								// Show suggestions even with empty search, but limit if we have many
 								if (autocompleteContext.search === '' && userSuggestions.length > 10) {
@@ -253,7 +246,7 @@ export default Extension.create<FilterAutocompleteOptions>({
 				}
 
 				if (fieldType === 'projects' && !this.options.projectId) {
-					return projectStore.searchProject(autocompleteContext.search).filter((project): project is IProject => project !== undefined) as SuggestionItem[]
+					return projectList.searchProject(autocompleteContext.search) as SuggestionItem[]
 				}
 			} catch (error) {
 				console.error('Error fetching suggestions:', error)
@@ -283,7 +276,13 @@ export default Extension.create<FilterAutocompleteOptions>({
 			})
 		}
 
-		const updateAutocomplete = async (view: EditorView, force: boolean = false) => {
+		const cancelAutocomplete = () => {
+			currentAutocompleteContext = null
+			clearTimeout(updateTimer)
+			clearTimeout(debounceTimer)
+		}
+
+		const updateAutocomplete = async (view: EditorView) => {
 			const {from} = view.state.selection
 
 			if (suppressNextAutocomplete) {
@@ -348,19 +347,16 @@ export default Extension.create<FilterAutocompleteOptions>({
 				}
 			}
 
-			// If no autocomplete context or same context, and not forced, return
-			if (!force && currentAutocompleteContext === autocompleteContext) {
-				return
-			}
-
-			currentAutocompleteContext = autocompleteContext
-
 			if (!autocompleteContext || !fieldType || autocompleteContext.isComplete) {
 				hidePopup()
 				return
 			}
 
+			currentAutocompleteContext = autocompleteContext
 			const suggestions = await fetchSuggestions(autocompleteContext, fieldType)
+			if (currentAutocompleteContext !== autocompleteContext) {
+				return
+			}
 
 			const items = suggestions.map(item => ({
 				id: item.id,
@@ -391,7 +387,7 @@ export default Extension.create<FilterAutocompleteOptions>({
 							// Handle selection
 							const newValue = item.fieldType === 'users'
 								? (item.item as IUser).username
-								: (item.item as IProject | ILabel).title
+								: (item.item as ProjectResponse | Label).title
 							// Use currentAutocompleteContext (outer variable) for up-to-date positions
 							// The local autocompleteContext would be stale since this callback
 							// was created on first component render
@@ -491,7 +487,8 @@ export default Extension.create<FilterAutocompleteOptions>({
 								!view.state.doc.eq(prevState.doc) ||
 								!view.state.selection.eq(prevState.selection)
 							) {
-								setTimeout(() => updateAutocomplete(view), 0)
+								cancelAutocomplete()
+								updateTimer = setTimeout(() => updateAutocomplete(view), 0)
 							}
 						},
 						destroy() {
@@ -502,16 +499,12 @@ export default Extension.create<FilterAutocompleteOptions>({
 								document.removeEventListener('mousedown', clickOutsideHandler)
 								clickOutsideHandler = null
 							}
-							if (debounceTimer) {
-								clearTimeout(debounceTimer)
-								debounceTimer = null
-							}
+							cancelAutocomplete()
 							if (popupElement && popupElement.parentNode) {
 								popupElement.parentNode.removeChild(popupElement)
 							}
 							popupElement = null
 							suppressNextAutocomplete = false
-							currentAutocompleteContext = null
 							lastSelectionPosition = -1
 							lastSelectionTime = 0
 							if (component) {

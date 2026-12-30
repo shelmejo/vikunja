@@ -151,7 +151,7 @@ func (*BucketConfigurationModeKind) Schema(_ huma.Registry) *huma.Schema {
 
 type ProjectViewBucketConfiguration struct {
 	Title  string          `json:"title" doc:"The title of the bucket this configuration creates."`
-	Filter *TaskCollection `json:"filter" doc:"The filter query that decides which tasks land in this bucket. See https://vikunja.io/docs/filters."`
+	Filter *TaskCollection `json:"filter" doc:"The filter query that decides which tasks land in this bucket. Combine conditions with && or || (not and/or) and group them with parentheses. Operators: =, !=, >, >=, <, <=, like, in, not in. See https://vikunja.io/docs/filters."`
 }
 
 type ProjectView struct {
@@ -165,7 +165,7 @@ type ProjectView struct {
 	ViewKind ProjectViewKind `xorm:"not null" json:"view_kind" swaggertype:"string" enums:"list,gantt,table,kanban" doc:"The kind of this view. One of list, gantt, table or kanban."`
 
 	// The filter query to match tasks by. Check out https://vikunja.io/docs/filters for a full explanation.
-	Filter *TaskCollection `xorm:"json null default null" query:"filter" json:"filter" doc:"The filter query used to match tasks shown in this view. See https://vikunja.io/docs/filters."`
+	Filter *TaskCollection `xorm:"json null default null" query:"filter" json:"filter" doc:"The filter query used to match tasks shown in this view. Combine conditions with && or || (not and/or) and group them with parentheses. Operators: =, !=, >, >=, <, <=, like, in, not in. See https://vikunja.io/docs/filters."`
 	// The position of this view in the list. The list of all views will be sorted by this parameter.
 	Position float64 `xorm:"double null" json:"position" doc:"The position of this view in the project's list of views. Views are sorted ascending by this value."`
 
@@ -314,7 +314,14 @@ func (pv *ProjectView) Create(s *xorm.Session, a web.Auth) (err error) {
 	return createProjectView(s, pv, a, true, true)
 }
 
+// Each filter bucket costs one task query per kanban read.
+const maxBucketConfigurations = 50
+
 func validateProjectViewFilters(p *ProjectView) (err error) {
+	if len(p.BucketConfiguration) > maxBucketConfigurations {
+		return InvalidFieldErrorWithMessage([]string{"bucket_configuration"}, fmt.Sprintf("A view can have at most %d bucket configurations.", maxBucketConfigurations))
+	}
+
 	if p.Filter != nil && p.Filter.Filter != "" {
 		_, err = getTaskFiltersFromFilterString(p.Filter.Filter, p.Filter.FilterTimezone)
 		if err != nil {
@@ -324,10 +331,10 @@ func validateProjectViewFilters(p *ProjectView) (err error) {
 
 	if p.BucketConfigurationMode == BucketConfigurationModeFilter {
 		for _, configuration := range p.BucketConfiguration {
-			if configuration == nil {
-				continue
+			if configuration == nil || configuration.Filter == nil {
+				return InvalidFieldErrorWithMessage([]string{"bucket_configuration"}, "Every bucket configuration needs a filter.")
 			}
-			if configuration.Filter != nil && configuration.Filter.Filter != "" {
+			if configuration.Filter.Filter != "" {
 				_, err = getTaskFiltersFromFilterString(configuration.Filter.Filter, configuration.Filter.FilterTimezone)
 				if err != nil {
 					return
@@ -813,63 +820,31 @@ func GetProjectViewByID(s *xorm.Session, id int64) (view *ProjectView, err error
 	return
 }
 
-func CreateDefaultViewsForProject(s *xorm.Session, project *Project, a web.Auth, createBacklogBucket bool, createDefaultListFilter bool) (err error) {
-	list := &ProjectView{
-		ProjectID: project.ID,
-		Title:     "List",
-		ViewKind:  ProjectViewKindList,
-		Position:  100,
-	}
+// DefaultProjectViews returns the unsaved List, Gantt, Table and Kanban views every new project gets.
+func DefaultProjectViews(createDefaultListFilter bool) []*ProjectView {
+	list := &ProjectView{Title: "List", ViewKind: ProjectViewKindList, Position: 100}
 	if createDefaultListFilter {
-		list.Filter = &TaskCollection{
-			Filter: "done = false",
+		list.Filter = &TaskCollection{Filter: "done = false"}
+	}
+	return []*ProjectView{
+		list,
+		{Title: "Gantt", ViewKind: ProjectViewKindGantt, Position: 200},
+		{Title: "Table", ViewKind: ProjectViewKindTable, Position: 300},
+		{Title: "Kanban", ViewKind: ProjectViewKindKanban, Position: 400, BucketConfigurationMode: BucketConfigurationModeManual},
+	}
+}
+
+func CreateDefaultViewsForProject(s *xorm.Session, project *Project, a web.Auth, createBacklogBucket bool, createDefaultListFilter bool) (err error) {
+	views := DefaultProjectViews(createDefaultListFilter)
+	for _, view := range views {
+		view.ProjectID = project.ID
+		err = createProjectView(s, view, a, createBacklogBucket, true)
+		if err != nil {
+			return
 		}
 	}
-	err = createProjectView(s, list, a, createBacklogBucket, true)
-	if err != nil {
-		return
-	}
 
-	gantt := &ProjectView{
-		ProjectID: project.ID,
-		Title:     "Gantt",
-		ViewKind:  ProjectViewKindGantt,
-		Position:  200,
-	}
-	err = createProjectView(s, gantt, a, createBacklogBucket, true)
-	if err != nil {
-		return
-	}
-
-	table := &ProjectView{
-		ProjectID: project.ID,
-		Title:     "Table",
-		ViewKind:  ProjectViewKindTable,
-		Position:  300,
-	}
-	err = createProjectView(s, table, a, createBacklogBucket, true)
-	if err != nil {
-		return
-	}
-
-	kanban := &ProjectView{
-		ProjectID:               project.ID,
-		Title:                   "Kanban",
-		ViewKind:                ProjectViewKindKanban,
-		Position:                400,
-		BucketConfigurationMode: BucketConfigurationModeManual,
-	}
-	err = createProjectView(s, kanban, a, createBacklogBucket, true)
-	if err != nil {
-		return
-	}
-
-	project.Views = []*ProjectView{
-		list,
-		gantt,
-		table,
-		kanban,
-	}
+	project.Views = views
 
 	return
 }

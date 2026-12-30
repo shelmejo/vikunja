@@ -28,7 +28,7 @@ import (
 )
 
 // TestLabelTaskBulk_V2 ports the v1 bulk-replace matrix
-// (pkg/webtests/label_task_test.go) onto PUT /api/v2/tasks/{projecttask}/labels/bulk.
+// (pkg/webtests/label_task_test.go) onto PUT /api/v2/tasks/{task}/labels/bulk.
 // The body is the full target label set; the call adds missing labels and
 // removes any not listed.
 //
@@ -113,5 +113,11 @@ func TestLabelTaskBulk_V2(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, code)
 		require.NotNil(t, p)
 		assert.Equal(t, models.ErrCodeUserHasNoAccessToLabel, p.Code)
+	})
+	t.Run("Label without id is rejected", func(t *testing.T) {
+		p, _, code := put("1", `{"labels":[{"title":"brandnew"}]}`)
+		assert.Equal(t, http.StatusNotFound, code)
+		require.NotNil(t, p)
+		assert.Equal(t, models.ErrCodeLabelDoesNotExist, p.Code)
 	})
 }

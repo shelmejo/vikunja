@@ -221,6 +221,13 @@ func TestParseWekanJSONInvalid(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestParseWekanJSONWithBOM(t *testing.T) {
+	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"title":"With BOM"}`)...)
+	board, err := parseWekanJSON(bytes.NewReader(raw))
+	require.NoError(t, err)
+	assert.Equal(t, "With BOM", board.Title)
+}
+
 func TestParseWekanJSONEmpty(t *testing.T) {
 	_, err := parseWekanJSON(bytes.NewReader([]byte("")))
 	require.Error(t, err)
@@ -302,6 +309,23 @@ func TestConvertWekanMultipleChecklists(t *testing.T) {
 	assert.Contains(t, desc, "Item B1")
 }
 
+func TestConvertWekanChecklistEscapesTitles(t *testing.T) {
+	board := &wekanBoard{
+		Title:      "Board",
+		Lists:      []wekanList{{ID: "list1", Title: "List", Sort: 1}},
+		Cards:      []wekanCard{{ID: "c1", Title: "Task", ListID: "list1", Sort: 1}},
+		Checklists: []wekanChecklist{{ID: "cl1", CardID: "c1", Title: "A < B & C", Sort: 1}},
+		ChecklistItems: []wekanChecklistItem{
+			{ID: "i1", ChecklistID: "cl1", CardID: "c1", Title: "<b>x</b> & y", Sort: 1},
+		},
+	}
+
+	result := convertWekanToVikunja(board)
+	desc := result[0].Tasks[0].Description
+	assert.Contains(t, desc, "<h2> A &lt; B &amp; C</h2>")
+	assert.Contains(t, desc, "<p>&lt;b&gt;x&lt;/b&gt; &amp; y</p>")
+}
+
 func TestParseWekanUnsupportedFieldsIgnored(t *testing.T) {
 	// WeKan exports include fields we don't import (swimlanes, activities, rules, etc.).
 	// Verify they are silently ignored and parsing succeeds.
@@ -376,4 +400,18 @@ func TestConvertWekanFromFixtureFile(t *testing.T) {
 	task3 := project.Tasks[2]
 	assert.Equal(t, "Update README", task3.Title)
 	assert.True(t, task3.Done)
+}
+
+func TestConvertWekanLinkifiesBareURLs(t *testing.T) {
+	board := &wekanBoard{
+		Title:    "Board",
+		Lists:    []wekanList{{ID: "list1", Title: "List", Sort: 1}},
+		Cards:    []wekanCard{{ID: "c1", Title: "Task", ListID: "list1", Sort: 1, Description: "See https://example.org/docs for details."}},
+		Comments: []wekanComment{{ID: "co1", CardID: "c1", Text: "See https://example.org/help for help."}},
+	}
+
+	task := convertWekanToVikunja(board)[0].Tasks[0]
+	assert.Contains(t, task.Description, `<a href="https://example.org/docs">https://example.org/docs</a>`)
+	require.Len(t, task.Comments, 1)
+	assert.Contains(t, task.Comments[0].Comment, `<a href="https://example.org/help">https://example.org/help</a>`)
 }

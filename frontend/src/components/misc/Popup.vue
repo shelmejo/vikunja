@@ -5,15 +5,35 @@
 		:toggle="toggle"
 		:close="close"
 	/>
+	<Modal
+		v-if="asSheet && openValue"
+		variant="sheet"
+		:title="sheetTitle"
+		@close="close"
+	>
+		<template
+			v-if="$slots['header-action']"
+			#header-action
+		>
+			<slot name="header-action" />
+		</template>
+		<slot
+			name="content"
+			:is-open="openValue"
+			:toggle="toggle"
+			:close="close"
+		/>
+	</Modal>
 	<div
+		v-else-if="!asSheet"
 		ref="popup"
+		popover="auto"
 		class="popup"
 		:class="{
 			'is-open': openValue,
-			'has-overflow': hasOverflow && openValue
 		}"
-		:inert="!openValue"
-		@focusin="rememberFocusEntered"
+		:style="floatingStyle"
+		@toggle="onToggle"
 	>
 		<slot
 			name="content"
@@ -25,17 +45,26 @@
 </template>
 
 <script setup lang="ts">
-import {ref, watch, watchEffect} from 'vue'
+import {computed, onScopeDispose, ref, watch, watchEffect} from 'vue'
 import {onClickOutside, onKeyStroke} from '@vueuse/core'
+import {autoUpdate, computePosition, flip, offset, shift, size, type Placement} from '@floating-ui/dom'
+
+import Modal from '@/components/misc/Modal.vue'
+import {useIsMobile} from '@/composables/useIsMobile'
 
 const props = withDefaults(defineProps<{
-	hasOverflow?: boolean
 	open?: boolean
-	ignoreClickClasses?: string[]
+	// Anchors the popup to `anchor` with floating-ui (flips and shifts to stay on screen).
+	placement?: Placement
+	anchor?: HTMLElement | null
+	sheetOnMobile?: boolean
+	sheetTitle?: string
 }>(), {
-	hasOverflow: false,
 	open: false,
-	ignoreClickClasses: () => [],
+	placement: undefined,
+	anchor: null,
+	sheetOnMobile: false,
+	sheetTitle: '',
 })
 
 const emit = defineEmits<{
@@ -53,6 +82,7 @@ defineSlots<{
 		toggle: () => boolean,
 		close: () => void
 	}): void
+	'header-action'(): void
 }>()
 
 // eslint-disable-next-line vue/no-setup-props-reactivity-loss
@@ -69,13 +99,13 @@ function close() {
 	emit('update:open', false)
 }
 
-// onClickOutside listens in the capture phase, so a trigger's `@click.stop` cannot keep it from
-// closing first — without this guard the trigger's own toggle() reopens what the same click closed.
-let closedByClickOutside = false
+// A light dismiss closes the popup on pointerup, so a trigger click that is still to come would
+// reopen what the same interaction closed.
+let closedByLightDismiss = false
 
 function toggle() {
-	if (closedByClickOutside) {
-		closedByClickOutside = false
+	if (closedByLightDismiss) {
+		closedByLightDismiss = false
 		return false
 	}
 	openValue.value = !openValue.value
@@ -85,78 +115,158 @@ function toggle() {
 
 const popup = ref<HTMLElement | null>(null)
 
-let lastFocused: HTMLElement | null = null
-let focusEnteredPopup = false
+const isMobile = useIsMobile()
+const asSheet = computed(() => props.sheetOnMobile && isMobile.value)
 
-function rememberFocusEntered() {
-	focusEnteredPopup = true
+// The Popover API shipped in Safari 17 and Firefox 125. Older browsers leave the box in the normal
+// flow instead of the top layer, so CSS hides it while closed and the handlers below dismiss it.
+function hasPopoverApi(el: HTMLElement) {
+	return typeof el.showPopover === 'function'
 }
 
-// Pre-flush so focus is restored before `inert` blurs it to <body>; immediate so a popup mounted open still records its trigger.
-watch(openValue, open => {
-	if (open) {
-		lastFocused = document.activeElement as HTMLElement | null
+let popoverShown = false
+
+function onToggle(event: Event) {
+	const newState = (event as ToggleEvent).newState
+	popoverShown = newState === 'open'
+
+	if (newState === 'open' || !openValue.value) {
 		return
 	}
 
-	// An outside click blurs to <body> at mousedown, before onClickOutside fires, so <body> still means nothing else took focus.
-	const active = document.activeElement
-	if (focusEnteredPopup && lastFocused?.isConnected && (popup.value?.contains(active) || active === document.body)) {
-		lastFocused.focus()
-	}
-	lastFocused = null
-	focusEnteredPopup = false
-}, {immediate: true})
-
-onClickOutside(popup, (event) => {
-	const target = event.target as HTMLElement
-	// Check if the click target has any of the ignored classes
-	if (target?.classList && props.ignoreClickClasses.some(className => target.classList.contains(className))) {
-		return
-	}
-	if (!openValue.value) {
-		return
-	}
-	closedByClickOutside = true
+	// Outside click or Escape: the browser closed the popover, so mirror it into our state.
+	closedByLightDismiss = true
 	setTimeout(() => {
-		closedByClickOutside = false
+		closedByLightDismiss = false
 	})
 	close()
-})
+}
 
-onKeyStroke('Escape', event => {
-	// defaultPrevented means an inner control (flatpickr, Multiselect, …) already consumed this Escape.
-	if (!openValue.value || event.defaultPrevented) {
+// An effect, not a watch on openValue: a light dismiss followed by a reopen in the same tick leaves
+// openValue unchanged, and only reconciling against the popover's real state shows it again.
+watchEffect(() => {
+	const el = popup.value
+	// No box (the mobile sheet unmounts it) or no Popover API: nothing is showing.
+	if (!el || !hasPopoverApi(el)) {
+		popoverShown = false
 		return
 	}
 
-	// Scope to the popup owning focus — lastFocused is the trigger, which keeps focus after opening.
-	const target = event.target as Node | null
-	if (!target || (!popup.value?.contains(target) && target !== lastFocused)) {
+	if (openValue.value && !asSheet.value) {
+		if (!popoverShown) {
+			el.showPopover()
+			popoverShown = true
+		}
 		return
 	}
 
-	// Cancels the close request of a wrapping native <dialog> so only the popup closes.
-	event.preventDefault()
+	if (popoverShown) {
+		el.hidePopover()
+		popoverShown = false
+	}
+}, {flush: 'post'})
+
+// Stands in for the light dismiss and the Escape handling a native popover gets from the browser.
+function dismissWithoutPopoverApi() {
+	if (!openValue.value || asSheet.value || !popup.value || hasPopoverApi(popup.value)) {
+		return
+	}
+
+	closedByLightDismiss = true
+	setTimeout(() => {
+		closedByLightDismiss = false
+	})
 	close()
+}
+
+onClickOutside(popup, dismissWithoutPopoverApi)
+onKeyStroke('Escape', dismissWithoutPopoverApi)
+
+const floatingStyle = ref<Record<string, string>>({})
+// 4rem app header ($navbar-height) plus a small margin.
+const VIEWPORT_PADDING = {top: 72, right: 8, bottom: 8, left: 8}
+
+async function updatePosition() {
+	if (!props.anchor || !popup.value || !props.placement) {
+		return
+	}
+	let availableBlockSize = 0
+	const {x, y} = await computePosition(props.anchor, popup.value, {
+		placement: props.placement,
+		strategy: 'fixed',
+		// Top padding keeps a flipped popup out from under the fixed app header. When neither side fits
+		// (short window, tall popup), crossAxis shift slides it over the anchor and size() caps it to the
+		// viewport. Capping to the space below the anchor instead hid the confirm button in a tiny box.
+		middleware: [
+			offset(4),
+			flip({padding: VIEWPORT_PADDING, fallbackStrategy: 'initialPlacement'}),
+			shift({padding: VIEWPORT_PADDING, crossAxis: true}),
+			size({
+				padding: VIEWPORT_PADDING,
+				apply: ({availableHeight}) => {
+					availableBlockSize = availableHeight
+				},
+			}),
+		],
+	})
+	floatingStyle.value = {
+		left: `${x}px`,
+		top: `${y}px`,
+		maxBlockSize: `${Math.max(availableBlockSize, 0)}px`,
+	}
+}
+
+let stopAutoUpdate: (() => void) | null = null
+watch([openValue, asSheet, () => props.anchor, popup], ([open, sheet, anchor]) => {
+	stopAutoUpdate?.()
+	stopAutoUpdate = null
+	if (!open || sheet || !props.placement || !anchor || !popup.value) {
+		floatingStyle.value = {}
+		return
+	}
+	stopAutoUpdate = autoUpdate(anchor, popup.value, updatePosition)
+}, {flush: 'post'})
+
+onScopeDispose(() => {
+	stopAutoUpdate?.()
+	stopAutoUpdate = null
 })
 </script>
 
 <style scoped lang="scss">
-.popup {
-	transition: opacity $transition;
+// :where() keeps the popover reset at zero specificity so consumers can still style :deep(.popup).
+:where(.popup) {
+	position: fixed;
+	inset: unset;
+	margin: 0;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	color: inherit;
+	overflow-y: auto;
 	opacity: 0;
-	visibility: hidden;
-	block-size: 0;
-	overflow: hidden;
-	position: absolute;
-	inset-block-start: 1rem;
-	z-index: 100;
+	// Fade in only: the closing fade would need display/overlay allow-discrete, which paints badly
+	// in Chromium (see Modal.vue).
+	transition: opacity $transition;
 
-	&.is-open {
+	&:popover-open {
 		opacity: 1;
-		visibility: visible;
-		block-size: auto;
+
+		@starting-style {
+			opacity: 0;
+		}
+	}
+
+	// Without the Popover API the box neither hides itself while closed nor paints in the top layer,
+	// so do both here. 40 clears the app header's 30.
+	@supports not selector(:popover-open) {
+		z-index: 40;
+		display: none;
+
+		&.is-open {
+			display: block;
+			opacity: 1;
+		}
 	}
 }
 </style>

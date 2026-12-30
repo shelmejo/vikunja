@@ -1,7 +1,7 @@
 <template>
 	<div
 		class="content loader-container is-max-width-desktop"
-		:class="{ 'is-loading': teamService.loading}"
+		:class="{ 'is-loading': loading}"
 	>
 		<XButton
 			:to="{name:'teams.create'}"
@@ -31,7 +31,7 @@
 			</ul>
 		</Card>
 		<p
-			v-else-if="!teamService.loading"
+			v-else-if="!isFetching"
 			class="has-text-centered has-text-grey is-italic"
 		>
 			{{ $t('team.noTeams') }}
@@ -39,25 +39,33 @@
 				{{ $t('team.create.title') }}.
 			</RouterLink>
 		</p>
+		<Pagination
+			:total-pages="totalPages"
+			:current-page="page"
+		/>
 	</div>
 </template>
 
 <script setup lang="ts">
-import {ref, shallowReactive} from 'vue'
 import { useI18n } from 'vue-i18n'
+import {useRouteQuery} from '@vueuse/router'
 
 import Card from '@/components/misc/Card.vue'
-import TeamService from '@/services/team'
+import Pagination from '@/components/misc/Pagination.vue'
+import {normalizePageNumber} from '@/client/queries/pagination'
+import {useClampedPage} from '@/composables/useClampedPage'
+import {useTeamsPage} from '@/composables/useTeams'
 import { useTitle } from '@/composables/useTitle'
+import {useDelayedLoading} from '@/composables/useDelayedLoading'
 
 const { t } = useI18n({useScope: 'global'})
 useTitle(() => t('team.title'))
 
-const teams = ref([])
-const teamService = shallowReactive(new TeamService())
-teamService.getAll().then((result) => {
-	teams.value = result
-})
+const page = useRouteQuery('page', '1', {transform: normalizePageNumber})
+const teamsPage = useTeamsPage(page)
+const {teams, totalPages, isFetching} = teamsPage
+useClampedPage(page, teamsPage)
+const loading = useDelayedLoading(isFetching)
 </script>
 
 <style lang="scss" scoped>
@@ -71,7 +79,7 @@ ul.teams {
   li {
     list-style: none;
     margin: 0;
-    border-inline-end: 1px solid var(--grey-200);
+    border-block-end: 1px solid var(--grey-200);
 
     a {
       color: var(--text);
@@ -86,7 +94,7 @@ ul.teams {
   }
 
   li:last-child {
-    border-inline-end: none;
+    border-block-end: none;
   }
 }
 </style>

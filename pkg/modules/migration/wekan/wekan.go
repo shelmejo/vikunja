@@ -17,10 +17,15 @@
 package wekan
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"html"
 	"io"
 	"sort"
+	"strings"
 	"time"
 
 	"code.vikunja.io/api/pkg/files"
@@ -135,10 +140,6 @@ var wekanColorMap = map[string]string{
 	"indigo":        "4b0082",
 }
 
-func convertMarkdownToHTML(input string) (string, error) {
-	return richtext.CommonMarkToHTML([]byte(input))
-}
-
 func convertWekanToVikunja(board *wekanBoard) []*models.ProjectWithTasksAndBuckets {
 	// Build lookup maps
 	labelsByID := make(map[string]wekanLabel, len(board.Labels))
@@ -215,7 +216,7 @@ func convertWekanToVikunja(board *wekanBoard) []*models.ProjectWithTasksAndBucke
 		}
 
 		if card.Description != "" {
-			html, err := convertMarkdownToHTML(card.Description)
+			html, err := richtext.MarkdownToHTML(card.Description)
 			if err != nil {
 				log.Errorf("[WeKan migration] Error converting description to HTML for card %s: %s", card.ID, err.Error())
 				task.Description = card.Description
@@ -254,29 +255,32 @@ func convertWekanToVikunja(board *wekanBoard) []*models.ProjectWithTasksAndBucke
 		// Checklists → append to description as HTML task list
 		// This follows the same pattern as the Trello importer.
 		if checklists, ok := checklistsByCardID[card.ID]; ok {
+			var desc strings.Builder
+			desc.WriteString(task.Description)
 			for _, cl := range checklists {
 				items, hasItems := checklistItemsByChecklistID[cl.ID]
 				if !hasItems || len(items) == 0 {
 					continue
 				}
-				task.Description += "\n\n<h2> " + cl.Title + "</h2>\n\n" + `<ul data-type="taskList">`
+				desc.WriteString("\n\n<h2> " + html.EscapeString(cl.Title) + "</h2>\n\n" + `<ul data-type="taskList">`)
 				for _, item := range items {
-					task.Description += "\n"
+					desc.WriteString("\n")
 					if item.IsFinished {
-						task.Description += `<li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>` + item.Title + `</p></div></li>`
+						desc.WriteString(`<li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>` + html.EscapeString(item.Title) + `</p></div></li>`)
 					} else {
-						task.Description += `<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>` + item.Title + `</p></div></li>`
+						desc.WriteString(`<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>` + html.EscapeString(item.Title) + `</p></div></li>`)
 					}
 				}
-				task.Description += "</ul>"
+				desc.WriteString("</ul>")
 			}
+			task.Description = desc.String()
 		}
 
 		// Comments
 		if comments, ok := commentsByCardID[card.ID]; ok {
 			for _, c := range comments {
 				commentText := c.Text
-				commentHTML, err := convertMarkdownToHTML(c.Text)
+				commentHTML, err := richtext.MarkdownToHTML(c.Text)
 				if err != nil {
 					log.Errorf("[WeKan migration] Error converting comment to HTML for card %s: %s", card.ID, err.Error())
 				} else {
@@ -333,7 +337,7 @@ func convertWekanToVikunja(board *wekanBoard) []*models.ProjectWithTasksAndBucke
 
 func parseWekanJSON(r io.Reader) (*wekanBoard, error) {
 	var board wekanBoard
-	decoder := json.NewDecoder(r)
+	decoder := json.NewDecoder(skipUTF8BOM(r))
 	err := decoder.Decode(&board)
 	if err != nil {
 		return nil, err
@@ -341,8 +345,80 @@ func parseWekanJSON(r io.Reader) (*wekanBoard, error) {
 	return &board, nil
 }
 
+// skipUTF8BOM drops a leading byte order mark. Editors on Windows add one when
+// re-saving an export and Go's json decoder chokes on it.
+func skipUTF8BOM(r io.Reader) io.Reader {
+	br := bufio.NewReader(r)
+	if b, err := br.Peek(3); err == nil && bytes.Equal(b, []byte{0xEF, 0xBB, 0xBF}) {
+		_, _ = br.Discard(3)
+	}
+	return br
+}
+
+type wekanBoardShape struct {
+	Labels         []struct{}       `json:"labels"`
+	Lists          []struct{}       `json:"lists"`
+	Cards          []wekanCardShape `json:"cards"`
+	Checklists     []wekanEntityID  `json:"checklists"`
+	ChecklistItems []struct{}       `json:"checklistItems"`
+	Comments       []wekanEntityID  `json:"comments"`
+	Attachments    []struct{}       `json:"attachments"`
+}
+
+type wekanEntityID struct {
+	ID string `json:"_id"`
+}
+
+type wekanCardShape struct {
+	wekanEntityID
+	LabelIDs []wekanIgnored `json:"labelIds"`
+}
+
+// wekanIgnored accepts any JSON value without allocating, so counting ids stays cheap.
+type wekanIgnored struct{}
+
+func (*wekanIgnored) UnmarshalJSON([]byte) error { return nil }
+
+func checkUniqueIDs(kind string, entities []wekanEntityID) error {
+	seen := make(map[string]struct{}, len(entities))
+	for _, e := range entities {
+		if _, exists := seen[e.ID]; exists {
+			return &migration.ErrInvalidImportFile{Err: fmt.Errorf("duplicate %s id %q", kind, e.ID)}
+		}
+		seen[e.ID] = struct{}{}
+	}
+	return nil
+}
+
 // Migrator is the WeKan migration struct.
 type Migrator struct{}
+
+// convertWekanToVikunja replays checklists and comments into every card sharing an id.
+func (m *Migrator) ValidateFile(file io.ReaderAt, size int64) error {
+	var shape wekanBoardShape
+	if err := json.NewDecoder(skipUTF8BOM(io.NewSectionReader(file, 0, size))).Decode(&shape); err != nil {
+		return nil //nolint:nilerr // the import job reports parse errors
+	}
+
+	count := len(shape.Labels) + len(shape.Lists) + len(shape.Cards) + len(shape.Checklists) +
+		len(shape.ChecklistItems) + len(shape.Comments) + len(shape.Attachments)
+	cardIDs := make([]wekanEntityID, 0, len(shape.Cards))
+	for _, card := range shape.Cards {
+		count += len(card.LabelIDs)
+		cardIDs = append(cardIDs, card.wekanEntityID)
+	}
+	if err := migration.CheckItemCount(int64(count)); err != nil {
+		return err
+	}
+
+	if err := checkUniqueIDs("card", cardIDs); err != nil {
+		return err
+	}
+	if err := checkUniqueIDs("checklist", shape.Checklists); err != nil {
+		return err
+	}
+	return checkUniqueIDs("comment", shape.Comments)
+}
 
 // Name is used to identify the wekan migration.
 // @Summary Get migration status
@@ -373,9 +449,11 @@ func (m *Migrator) Migrate(user *user.User, file io.ReaderAt, size int64) error 
 		return &migration.ErrFileIsEmpty{}
 	}
 
-	fr := io.NewSectionReader(file, 0, size)
+	if err := m.ValidateFile(file, size); err != nil {
+		return err
+	}
 
-	board, err := parseWekanJSON(fr)
+	board, err := parseWekanJSON(io.NewSectionReader(file, 0, size))
 	if err != nil {
 		return err
 	}

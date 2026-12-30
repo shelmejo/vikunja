@@ -1,30 +1,36 @@
 <script setup lang="ts">
-import {computed, onMounted, ref} from 'vue'
-import {useFlatpickrLanguage} from '@/helpers/useFlatpickrLanguage'
+import {computed, ref, useTemplateRef, watch} from 'vue'
 import XButton from '@/components/input/Button.vue'
-import ApiTokenService from '@/services/apiToken'
-import ApiTokenModel from '@/models/apiTokenModel'
+import {useQuery} from '@tanstack/vue-query'
+import {apiTokenRoutesQuery, useCreateApiTokenMutation} from '@/client/queries/apiTokens'
+import type {ApiTokenWritable} from '@/client/generated'
 import FancyCheckbox from '@/components/input/FancyCheckbox.vue'
-import {MILLISECONDS_A_DAY} from '@/constants/date'
-import flatPickr from 'vue-flatpickr-component'
-import type {Hook} from 'flatpickr/dist/types/options'
-import 'flatpickr/dist/flatpickr.css'
-import {useI18n} from 'vue-i18n'
+import ApiTokenExpiry from './ApiTokenExpiry.vue'
 import FormField from '@/components/input/FormField.vue'
-import type {IApiToken} from '@/modelTypes/IApiToken'
-import {useTimeFormat} from '@/composables/useTimeFormat'
-import {TIME_FORMAT} from '@/constants/timeFormat'
+import type {ApiToken as IApiToken} from '@/client/generated'
+import type {ApiTokenRoutes, ApiTokenPreset} from '@/helpers/apiToken'
+import {parseScopesFromQuery} from '@/helpers/parseScopesFromQuery'
+
+type IApiPermission = NonNullable<IApiToken['permissions']>
+type ApiTokenDraft = ApiTokenWritable & {
+	title: string,
+	permissions: IApiPermission,
+}
 
 const props = withDefaults(defineProps<{
 	ownerId?: number,
-	loading?: boolean,
 	initialTitle?: string,
 	initialScopes?: string,
+	routes?: ApiTokenRoutes,
+	presets?: ApiTokenPreset[],
+	lockedScopes?: IApiPermission,
 }>(), {
-	ownerId: 0,
-	loading: false,
+	ownerId: undefined,
 	initialTitle: '',
 	initialScopes: '',
+	routes: undefined,
+	presets: undefined,
+	lockedScopes: () => ({}),
 })
 
 const emit = defineEmits<{
@@ -32,31 +38,35 @@ const emit = defineEmits<{
 	cancel: []
 }>()
 
-const service = new ApiTokenService()
-const {t} = useI18n()
-const {store: timeFormat} = useTimeFormat()
-const flatpickrLocale = useFlatpickrLanguage()
-// Zero seconds: flatpickr copies them into the native mobile input's default value where they
-// become the step base, making every minute-granularity pick a stepMismatch that blocks submit (#3175)
-const now = new Date()
-now.setSeconds(0, 0)
+const createMutation = useCreateApiTokenMutation()
+const {data: routesData} = useQuery(computed(() => ({...apiTokenRoutesQuery(), enabled: props.routes === undefined})))
+const expiry = useTemplateRef('expiry')
 
-const availableRoutes = ref(null)
-const newToken = ref<IApiToken>(new ApiTokenModel())
-const newTokenExpiry = ref<string | number>(30)
-const newTokenExpiryCustom = ref(new Date(now))
-const newTokenPermissions = ref({})
-const newTokenPermissionsGroup = ref({})
+function otherGroupLast<T>([a]: [string, T], [b]: [string, T]): number {
+	if (a === 'other') return 1
+	if (b === 'other') return -1
+	return 0
+}
+
+const availableRoutes = computed<ApiTokenRoutes>(() => Object.fromEntries(
+	Object.entries(props.routes ?? routesData.value ?? {}).sort(otherGroupLast),
+))
+
+function emptyDraft(): ApiTokenDraft {
+	return {
+		title: '',
+		permissions: {},
+	}
+}
+
+const newToken = ref(emptyDraft())
+const newTokenPermissions = ref<Record<string, Record<string, boolean>>>({})
+const newTokenPermissionsGroup = ref<Record<string, boolean>>({})
 const newTokenTitleValid = ref(true)
 const newTokenPermissionValid = ref(true)
 const apiTokenTitle = ref()
 
-interface TokenPreset {
-	id: string
-	groups: Record<string, string[] | '*'>
-}
-
-const presets: TokenPreset[] = [
+const defaultPresets: ApiTokenPreset[] = [
 	{
 		id: 'readOnly',
 		groups: {
@@ -73,7 +83,7 @@ const presets: TokenPreset[] = [
 			'tasks_comments': '*',
 			'tasks_relations': '*',
 			'labels': ['read_one', 'read_all', 'create'],
-			'projects': ['read_one', 'read_all', 'views_buckets_tasks'],
+			'projects': ['read_one', 'read_all', 'views_buckets_tasks_update'],
 			'projects_views': ['read_one', 'read_all'],
 			'projects_views_tasks': ['read_one', 'read_all'],
 		},
@@ -94,6 +104,28 @@ const presets: TokenPreset[] = [
 		},
 	},
 	{
+		// Keep in sync with PermissionsForBot in veans/internal/client/routes.go.
+		id: 'veans',
+		label: 'Veans',
+		groups: {
+			tasks: ['read_one', 'read_all', 'create', 'update', 'position', 'read', 'update_bulk'],
+			projects: [
+				'read_one', 'read_all', 'tasks_by_index', 'tasks_by-index',
+				'views_buckets', 'views_buckets_create', 'views_buckets_update', 'views_buckets_delete',
+				'views_buckets_tasks', 'views_buckets_tasks_update',
+				'views_buckets_put', 'views_buckets_post', 'views_buckets_tasks_put',
+			],
+			projects_views: ['read_one', 'read_all'],
+			labels: ['read_one', 'read_all', 'create', 'update', 'delete'],
+			tasks_comments: ['read_one', 'read_all', 'create', 'update', 'delete'],
+			tasks_references: ['update'],
+			tasks_relations: ['create', 'delete'],
+			tasks_assignees: ['read_all', 'create', 'delete', 'update_bulk'],
+			tasks_labels: ['create', 'delete', 'read_all', 'update_bulk'],
+			tasks_attachments: ['read_one', 'read_all', 'create'],
+		},
+	},
+	{
 		id: 'fullAccess',
 		groups: {
 			'*': '*',
@@ -101,35 +133,12 @@ const presets: TokenPreset[] = [
 	},
 ]
 
-// altInput (or mobileInput on the mobile path) is a fresh element inheriting no attributes from the
-// input we render, so label it here
-const labelDateInput: Hook = (_dates, _str, instance) => {
-	const input = instance.mobileInput ?? instance.altInput
-	input?.setAttribute('aria-label', t('user.settings.apiTokens.attributes.expiresAt'))
-}
+const presets = computed(() => props.presets ?? defaultPresets)
 
-const flatPickerConfig = computed(() => ({
-	altFormat: t('date.altFormatLong'),
-	altInput: true,
-	dateFormat: 'Y-m-d H:i',
-	enableTime: true,
-	time_24hr: timeFormat.value === TIME_FORMAT.HOURS_24,
-	locale: flatpickrLocale.value,
-	minDate: now,
-	onReady: labelDateInput,
-}))
-
-onMounted(async () => {
-	const allRoutes = await service.getAvailableRoutes()
-
-	const routesAvailable = {}
-	const keys = Object.keys(allRoutes)
-	keys.sort((a, b) => (a === 'other' ? 1 : b === 'other' ? -1 : 0))
-	keys.forEach(key => {
-		routesAvailable[key] = allRoutes[key]
-	})
-
-	availableRoutes.value = routesAvailable
+let initialized = false
+watch(availableRoutes, routes => {
+	if (initialized || Object.keys(routes).length === 0) return
+	initialized = true
 	resetPermissions()
 
 	// Apply initial values from props (e.g. from query parameters)
@@ -139,16 +148,7 @@ onMounted(async () => {
 	}
 
 	if (props.initialScopes) {
-		const requestedScopes: Record<string, string[]> = {}
-		for (const scope of props.initialScopes.split(',')) {
-			const [group, permission] = scope.split(':')
-			if (group && permission) {
-				if (!requestedScopes[group]) {
-					requestedScopes[group] = []
-				}
-				requestedScopes[group].push(permission)
-			}
-		}
+		const requestedScopes = parseScopesFromQuery(props.initialScopes)
 		for (const [group, permissions] of Object.entries(requestedScopes)) {
 			if (newTokenPermissions.value[group]) {
 				for (const permission of permissions) {
@@ -160,7 +160,7 @@ onMounted(async () => {
 			}
 		}
 	}
-})
+}, {immediate: true})
 
 function resetPermissions() {
 	newTokenPermissions.value = {}
@@ -171,12 +171,21 @@ function resetPermissions() {
 		newTokenPermissions.value[group] = {}
 		newTokenPermissionsGroup.value[group] = false
 		Object.keys(routes).forEach(r => {
-			newTokenPermissions.value[group][r] = false
+			newTokenPermissions.value[group][r] = isLocked(group, r)
 		})
+		toggleGroupPermissionsFromChild(group, true)
 	})
 }
 
-function applyPreset(preset: TokenPreset) {
+function isLocked(group: string, permission: string) {
+	return props.lockedScopes[group]?.includes(permission) ?? false
+}
+
+function isGroupLocked(group: string) {
+	return Object.keys(availableRoutes.value[group]).every(permission => isLocked(group, permission))
+}
+
+function applyPreset(preset: ApiTokenPreset) {
 	resetPermissions()
 
 	for (const [groupKey, permissions] of Object.entries(preset.groups)) {
@@ -207,7 +216,7 @@ function applyPermissionsToGroup(group: string, permissions: string[] | '*') {
 function selectPermissionGroup(group: string, checked: boolean) {
 	Object.entries(availableRoutes.value[group]).forEach(entry => {
 		const [key] = entry
-		newTokenPermissions.value[group][key] = checked
+		newTokenPermissions.value[group][key] = checked || isLocked(group, key)
 	})
 	if (checked) {
 		newTokenPermissionValid.value = true
@@ -234,13 +243,13 @@ function toggleGroupPermissionsFromChild(group: string, checked: boolean) {
 }
 
 function formatPermissionTitle(title: string): string {
-	return title.replaceAll('_', ' ')
+	return title.replace(/_/g, ' ')
 }
 
 async function createToken() {
 	newTokenTitleValid.value = newToken.value.title.trim() !== ''
 	if (!newTokenTitleValid.value) {
-		apiTokenTitle.value.focus()
+		apiTokenTitle.value?.focus()
 		return
 	}
 
@@ -249,8 +258,7 @@ async function createToken() {
 	newToken.value.permissions = {}
 	Object.entries(newTokenPermissions.value).forEach(([key, ps]) => {
 		const all = Object.entries(ps)
-			// eslint-disable-next-line @typescript-eslint/no-unused-vars
-			.filter(([_, v]) => v)
+			.filter(([permission, selected]) => selected || isLocked(key, permission))
 			.map(p => p[0])
 		if (all.length > 0) {
 			newToken.value.permissions[key] = all
@@ -263,24 +271,26 @@ async function createToken() {
 		return
 	}
 
-	const expiry = Number(newTokenExpiry.value)
-	if (!isNaN(expiry)) {
-		newToken.value.expiresAt = new Date((+new Date()) + expiry * MILLISECONDS_A_DAY)
-	} else {
-		newToken.value.expiresAt = new Date(newTokenExpiryCustom.value)
+	const expiresAt = expiry.value?.getExpiry()
+	if (!expiresAt) return
+	newToken.value.expires_at = expiresAt
+
+	if (props.ownerId !== undefined) {
+		newToken.value.owner_id = props.ownerId
 	}
 
-	if (props.ownerId > 0) {
-		(newToken.value as IApiToken & {ownerId: number}).ownerId = props.ownerId
-	}
+	let token: IApiToken
+	try {
+		token = await createMutation.mutateAsync(newToken.value)
+	} catch { return }
 
-	const token = await service.create(newToken.value)
-	emit('created', token)
-
-	newToken.value = new ApiTokenModel()
-	newTokenExpiry.value = 30
-	newTokenExpiryCustom.value = new Date()
+	// Reset before emitting: parents hide the form in their `created` handler, so
+	// anything after the emit would write to a component that's already unmounting.
+	newToken.value = emptyDraft()
+	expiry.value?.reset()
 	resetPermissions()
+
+	emit('created', token)
 }
 </script>
 
@@ -297,46 +307,9 @@ async function createToken() {
 			:placeholder="$t('user.settings.apiTokens.attributes.titlePlaceholder')"
 			:error="newTokenTitleValid ? null : $t('user.settings.apiTokens.titleRequired')"
 			@keyup="() => newTokenTitleValid = newToken.title !== ''"
-			@focusout="() => newTokenTitleValid = newToken.title !== ''"
 		/>
 
-		<!-- Expiry -->
-		<div class="field">
-			<label
-				class="label"
-				for="apiTokenExpiry"
-			>
-				{{ $t('user.settings.apiTokens.attributes.expiresAt') }}
-			</label>
-			<div class="is-flex">
-				<div class="control select">
-					<select
-						id="apiTokenExpiry"
-						v-model="newTokenExpiry"
-						class="select"
-					>
-						<option value="30">
-							{{ $t('user.settings.apiTokens.30d') }}
-						</option>
-						<option value="60">
-							{{ $t('user.settings.apiTokens.60d') }}
-						</option>
-						<option value="90">
-							{{ $t('user.settings.apiTokens.90d') }}
-						</option>
-						<option value="custom">
-							{{ $t('misc.custom') }}
-						</option>
-					</select>
-				</div>
-				<flat-pickr
-					v-if="newTokenExpiry === 'custom'"
-					v-model="newTokenExpiryCustom"
-					class="mis-2"
-					:config="flatPickerConfig"
-				/>
-			</div>
-		</div>
+		<ApiTokenExpiry ref="expiry" />
 
 		<!-- Permissions -->
 		<div class="field">
@@ -357,21 +330,22 @@ async function createToken() {
 						type="button"
 						@click="applyPreset(preset)"
 					>
-						{{ $t(`user.settings.apiTokens.presets.${preset.id}`) }}
+						{{ preset.label ?? $t(`user.settings.apiTokens.presets.${preset.id}`) }}
 					</XButton>
 				</div>
 			</div>
 
 			<div
-				v-for="(routes, group) in availableRoutes"
+				v-for="(groupRoutes, group) in availableRoutes"
 				:key="group"
 				class="mbe-2"
 			>
 				<template
-					v-if="Object.keys(routes).length >= 1"
+					v-if="Object.keys(groupRoutes).length >= 1"
 				>
 					<FancyCheckbox
 						v-model="newTokenPermissionsGroup[group]"
+						:disabled="isGroupLocked(group)"
 						class="mie-2 is-capitalized has-text-weight-bold"
 						@update:modelValue="checked => selectPermissionGroup(group, checked)"
 					>
@@ -380,11 +354,12 @@ async function createToken() {
 					<br>
 				</template>
 				<template
-					v-for="(paths, permission) in routes"
+					v-for="(paths, permission) in groupRoutes"
 					:key="group+'-'+permission"
 				>
 					<FancyCheckbox
 						v-model="newTokenPermissions[group][permission]"
+						:disabled="isLocked(group, permission)"
 						class="mis-4 mie-2 is-capitalized"
 						@update:modelValue="checked => toggleGroupPermissionsFromChild(group, checked)"
 					>
@@ -402,7 +377,7 @@ async function createToken() {
 			{{ $t('user.settings.apiTokens.permissionRequired') }}
 		</p>
 		<XButton
-			:loading="loading"
+			:loading="createMutation.isPending.value"
 			type="submit"
 		>
 			{{ $t('user.settings.apiTokens.createToken') }}

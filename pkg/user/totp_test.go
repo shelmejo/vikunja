@@ -17,6 +17,8 @@
 package user
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"xorm.io/xorm"
 )
 
 func TestTOTPPasscodeCannotBeReused(t *testing.T) {
@@ -36,7 +39,7 @@ func TestTOTPPasscodeCannotBeReused(t *testing.T) {
 
 	// Generate a valid TOTP passcode for user10's secret from the fixture
 	// user10 has TOTP enabled with this secret in pkg/db/fixtures/totp.yml
-	secret := "JBSWY3DPEHPK3PXP" //nolint:gosec
+	secret := "JBSWY3DPEHPK3PXP" //nolint:gosec // fixture secret, not a real credential
 	passcode, err := totp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
 
@@ -58,6 +61,77 @@ func TestTOTPPasscodeCannotBeReused(t *testing.T) {
 	assert.True(t, IsErrTOTPPasscodeUsed(err), "expected ErrTOTPPasscodeUsed, got: %v", err)
 }
 
+func TestTOTPPasscodeConcurrentUseSucceedsOnce(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+
+	const usedPrefix = "totp_used_10_"
+	t.Cleanup(func() { require.NoError(t, keyvalue.DelPrefix(usedPrefix)) })
+
+	const workers = 8
+	sessions := make([]*xorm.Session, workers)
+	for i := range sessions {
+		sessions[i] = db.NewSession()
+		defer sessions[i].Close()
+	}
+
+	// A non-atomic claim only loses the race in about 1 of 200 rounds.
+	for range 2000 {
+		require.NoError(t, keyvalue.DelPrefix(usedPrefix))
+		passcode, err := totp.GenerateCode("JBSWY3DPEHPK3PXP", time.Now())
+		require.NoError(t, err)
+
+		errs := make([]error, workers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i, s := range sessions {
+			wg.Go(func() {
+				<-start
+				_, errs[i] = ValidateTOTPPasscode(s, &TOTPPasscode{User: &User{ID: 10}, Passcode: passcode})
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		succeeded := 0
+		for _, err := range errs {
+			if err == nil {
+				succeeded++
+				continue
+			}
+			require.True(t, IsErrTOTPPasscodeUsed(err), "expected ErrTOTPPasscodeUsed, got: %v", err)
+		}
+		require.Equal(t, 1, succeeded)
+	}
+}
+
+func TestTOTPPasscodeWhitespaceVariantsCannotBeReused(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	secret := "JBSWY3DPEHPK3PXP" //nolint:gosec // fixture secret, not a real credential
+	// Previous window: still valid, but not consumed by TestTOTPPasscodeCannotBeReused.
+	passcode, err := totp.GenerateCode(secret, time.Now().Add(-30*time.Second))
+	require.NoError(t, err)
+
+	user := &User{ID: 10}
+
+	_, err = ValidateTOTPPasscode(s, &TOTPPasscode{User: user, Passcode: " " + passcode + "\t"})
+	require.NoError(t, err)
+
+	for _, variant := range []string{passcode, " " + passcode, passcode + " ", "\n" + passcode + "\n"} {
+		_, err = ValidateTOTPPasscode(s, &TOTPPasscode{User: user, Passcode: variant})
+		require.Error(t, err, "variant %q", variant)
+		assert.True(t, IsErrTOTPPasscodeUsed(err), "variant %q: expected ErrTOTPPasscodeUsed, got: %v", variant, err)
+	}
+
+	for _, invalid := range []string{passcode[:3] + " " + passcode[3:], "+" + passcode[1:], passcode + "0", ""} {
+		_, err = ValidateTOTPPasscode(s, &TOTPPasscode{User: user, Passcode: invalid})
+		require.Error(t, err, "invalid %q", invalid)
+		assert.True(t, IsErrInvalidTOTPPasscode(err), "invalid %q: expected ErrInvalidTOTPPasscode, got: %v", invalid, err)
+	}
+}
+
 func TestHandleFailedTOTPAuthLocksAccount(t *testing.T) {
 	db.LoadAndAssertFixtures(t)
 
@@ -65,6 +139,7 @@ func TestHandleFailedTOTPAuthLocksAccount(t *testing.T) {
 
 	// keyvalue store is process-global; reset counter between runs.
 	_ = keyvalue.Del(user.GetFailedTOTPAttemptsKey())
+	gen := sessionAuthGeneration(t, user.ID)
 
 	for i := 0; i < 10; i++ {
 		s := db.NewSession()
@@ -79,6 +154,7 @@ func TestHandleFailedTOTPAuthLocksAccount(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, IsErrAccountLocked(err), "expected ErrAccountLocked, got: %v", err)
 	assert.Equal(t, StatusAccountLocked, fresh.Status)
+	assert.Equal(t, gen+2, sessionAuthGeneration(t, user.ID), "must invalidate before and after commit")
 }
 
 func TestHandleFailedTOTPAuthLockoutCanBeUnlockedByPasswordReset(t *testing.T) {
@@ -130,4 +206,67 @@ func TestHandleFailedTOTPAuthLockoutCanBeUnlockedByPasswordReset(t *testing.T) {
 	unlocked, err := GetUserByID(s3, user.ID)
 	require.NoError(t, err)
 	assert.Equal(t, StatusActive, unlocked.Status)
+}
+
+func TestEnrollTOTPRequiresPassword(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u, err := GetUserByID(s, 2)
+	require.NoError(t, err)
+	_ = keyvalue.Del(reauthAttemptsKey(u.ID))
+
+	_, err = EnrollTOTP(context.Background(), s, u, "wrong")
+	assert.True(t, IsErrWrongUsernameOrPassword(err), "got %v", err)
+	assert.Equal(t, int64(1), kvCount(t, reauthAttemptsKey(u.ID)))
+	db.AssertMissing(t, "totp", map[string]any{"user_id": u.ID})
+
+	enrolled, err := EnrollTOTP(context.Background(), s, u, "12345678")
+	require.NoError(t, err)
+	assert.False(t, enrolled.Enabled)
+}
+
+func TestEnableTOTPRequiresPassword(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u, err := GetUserByID(s, 1)
+	require.NoError(t, err)
+	_ = keyvalue.Del(reauthAttemptsKey(u.ID))
+
+	passcode, err := totp.GenerateCode("HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ", time.Now())
+	require.NoError(t, err)
+
+	err = EnableTOTP(context.Background(), s, u, "wrong", passcode)
+	assert.True(t, IsErrWrongUsernameOrPassword(err), "got %v", err)
+
+	err = EnableTOTP(context.Background(), s, u, "12345678", passcode)
+	require.NoError(t, err)
+	enabled, err := TOTPEnabledForUser(s, u)
+	require.NoError(t, err)
+	assert.True(t, enabled)
+}
+
+func TestTOTPPasswordChange(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+	for _, id := range []int64{1, 10} {
+		u, err := GetUserByID(s, id)
+		require.NoError(t, err)
+		require.NoError(t, UpdateUserPassword(s, u, "new-password"))
+		row, err := GetTOTPForUser(s, u)
+		if id == 1 {
+			require.ErrorAs(t, err, &ErrTOTPNotEnabled{})
+			continue
+		}
+		require.NoError(t, err)
+		require.True(t, row.Enabled)
+		u, err = GetUserWithEmail(s, &User{ID: id})
+		require.NoError(t, err)
+		_, err = EnrollTOTP(context.Background(), s, u, "new-password")
+		require.ErrorAs(t, err, &ErrTOTPAlreadyEnabled{})
+	}
 }

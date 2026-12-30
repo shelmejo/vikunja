@@ -317,7 +317,7 @@ func (err ErrTOTPAlreadyEnabled) HTTPError() web.HTTPError {
 	return web.HTTPError{
 		HTTPCode: http.StatusPreconditionFailed,
 		Code:     ErrCodeTOTPAlreadyEnabled,
-		Message:  "Totp is already enabled for this user, but not activated.",
+		Message:  "Totp is already enabled for this user.",
 	}
 }
 
@@ -407,7 +407,7 @@ func (err ErrTOTPPasscodeUsed) Error() string {
 }
 
 // ErrCodeTOTPPasscodeUsed holds the unique world-error code of this error
-const ErrCodeTOTPPasscodeUsed = 1025
+const ErrCodeTOTPPasscodeUsed = 1039
 
 // HTTPError holds the http error description
 func (err ErrTOTPPasscodeUsed) HTTPError() web.HTTPError {
@@ -485,8 +485,8 @@ func (err *ErrOpenIDCustomScopeMalformed) Error() string {
 	return "Custom Scope malformed"
 }
 
-// ErrCodeNoOpenIDEmailProvided holds the unique world-error code of this error
-const ErrCodeOpenIDCustomScopeMalformed = 1022
+// ErrCodeOpenIDCustomScopeMalformed holds the unique world-error code of this error
+const ErrCodeOpenIDCustomScopeMalformed = 1038
 
 // HTTPError holds the http error description
 func (err *ErrOpenIDCustomScopeMalformed) HTTPError() web.HTTPError {
@@ -540,7 +540,7 @@ func (err *ErrAccountLocked) Error() string {
 }
 
 // ErrCodeAccountLocked holds the unique world-error code of this error
-const ErrCodeAccountLocked = 1026
+const ErrCodeAccountLocked = 1040
 
 // HTTPError holds the http error description
 func (err *ErrAccountLocked) HTTPError() web.HTTPError {
@@ -952,4 +952,39 @@ func (err ErrNoPendingEmail) HTTPError() web.HTTPError {
 		Code:     ErrCodeNoPendingEmail,
 		Message:  "There is no pending email change to confirm.",
 	}
+}
+
+type ErrTooManyReauthAttempts struct {
+	UserID int64
+}
+
+func IsErrTooManyReauthAttempts(err error) bool {
+	_, ok := err.(ErrTooManyReauthAttempts)
+	return ok
+}
+
+func (err ErrTooManyReauthAttempts) Error() string {
+	return fmt.Sprintf("Too many failed re-authentication attempts [UserID: %d]", err.UserID)
+}
+
+const ErrCodeTooManyReauthAttempts = 1041
+
+func (err ErrTooManyReauthAttempts) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusTooManyRequests,
+		Code:     ErrCodeTooManyReauthAttempts,
+		Message:  "Too many failed attempts. Please wait a few minutes and try again.",
+	}
+}
+
+type ErrCaldavTokenLimit struct{}
+
+func (ErrCaldavTokenLimit) Error() string {
+	return fmt.Sprintf("You can have at most %d CalDAV tokens.", maxCaldavTokens)
+}
+
+const ErrCodeCaldavTokenLimit = 1042
+
+func (e ErrCaldavTokenLimit) HTTPError() web.HTTPError {
+	return web.HTTPError{HTTPCode: http.StatusBadRequest, Code: ErrCodeCaldavTokenLimit, Message: e.Error()}
 }

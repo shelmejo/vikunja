@@ -22,7 +22,9 @@ import (
 	"net/http"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/web"
 	"code.vikunja.io/api/pkg/web/handler"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -49,7 +51,7 @@ func RegisterWebhookRoutes(api huma.API) {
 	Register(api, huma.Operation{
 		OperationID: "webhooks-list",
 		Summary:     "List a project's webhooks",
-		Description: "Returns the webhook targets configured for the given project, paginated. Requires read access to the project. Secret and basic-auth credentials are never included.",
+		Description: "Returns the webhook targets configured for the given project, paginated. Requires write access to the project, because target URLs often carry the receiver's credential. Secret and basic-auth credentials are never included.",
 		Method:      http.MethodGet,
 		Path:        "/projects/{project}/webhooks",
 		Tags:        tags,
@@ -72,6 +74,16 @@ func RegisterWebhookRoutes(api huma.API) {
 		Path:        "/projects/{project}/webhooks/{webhook}",
 		Tags:        tags,
 	}, webhooksUpdate)
+
+	Register(api, huma.Operation{
+		OperationID:   "webhooks-enable",
+		Summary:       "Enable a webhook target",
+		Description:   "Lets a disabled webhook target deliver events again and makes the caller its owner, so the caller's project access controls delivery from now on. The destination and credentials stay unchanged. Enabling an enabled webhook changes nothing. The webhook must belong to the project in the path, and write access to that project is required.",
+		Method:        http.MethodPost,
+		Path:          "/projects/{project}/webhooks/{webhook}/enable",
+		DefaultStatus: http.StatusOK,
+		Tags:          tags,
+	}, webhooksEnable)
 
 	Register(api, huma.Operation{
 		OperationID: "webhooks-delete",
@@ -113,6 +125,7 @@ func webhooksCreate(ctx context.Context, in *struct {
 		return nil, err
 	}
 	in.Body.ProjectID = in.ProjectID // URL wins over body
+	in.Body.UserID = 0
 	if err := handler.DoCreate(ctx, &in.Body, a); err != nil {
 		return nil, translateDomainError(err)
 	}
@@ -133,10 +146,45 @@ func webhooksUpdate(ctx context.Context, in *struct {
 	// right webhook under the right project.
 	in.Body.ID = in.ID
 	in.Body.ProjectID = in.ProjectID
+	in.Body.UserID = 0
 	if err := handler.DoUpdate(ctx, &in.Body, a); err != nil {
 		return nil, translateDomainError(err)
 	}
 	return &singleBody[models.Webhook]{Body: &in.Body}, nil
+}
+
+func webhooksEnable(ctx context.Context, in *struct {
+	ProjectID int64 `path:"project"`
+	ID        int64 `path:"webhook"`
+}) (*singleBody[models.Webhook], error) {
+	a, err := authFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return enableWebhook(a, &models.Webhook{ID: in.ID, ProjectID: in.ProjectID})
+}
+
+func enableWebhook(a web.Auth, webhook *models.Webhook) (*singleBody[models.Webhook], error) {
+	s := db.NewSession()
+	defer s.Close()
+
+	can, err := webhook.CanUpdate(s, a)
+	if err != nil {
+		_ = s.Rollback()
+		return nil, translateDomainError(err)
+	}
+	if !can {
+		_ = s.Rollback()
+		return nil, huma.Error403Forbidden("forbidden")
+	}
+	if err := webhook.Enable(s, a); err != nil {
+		_ = s.Rollback()
+		return nil, translateDomainError(err)
+	}
+	if err := s.Commit(); err != nil {
+		return nil, translateDomainError(err)
+	}
+	return &singleBody[models.Webhook]{Body: webhook}, nil
 }
 
 func webhooksDelete(ctx context.Context, in *struct {

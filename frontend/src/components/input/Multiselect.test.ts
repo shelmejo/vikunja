@@ -202,6 +202,73 @@ describe('Multiselect.vue — focus after selecting', () => {
 	})
 })
 
+describe('Multiselect.vue — multiple value stays an array', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+		document.body.innerHTML = ''
+	})
+
+	function lastModelValue(wrapper: VueWrapper) {
+		const events = wrapper.emitted('update:modelValue') ?? []
+		return events[events.length - 1]?.[0]
+	}
+
+	// FRONTEND-OSS-2KA: the parent creates the item asynchronously, so a result can be clicked before modelValue syncs back.
+	it('selects an option while a created item is still pending in the parent', async () => {
+		const wrapper = mountMultiselect({creatable: true, searchResults: [{title: 'Alpha'}]})
+		const input = wrapper.find('input[role="combobox"]')
+		await input.setValue('New')
+		await input.trigger('keyup')
+		vi.advanceTimersByTime(300)
+		await nextTick()
+
+		await wrapper.find('.is-create-option').trigger('click')
+		expect(wrapper.emitted('create')).toEqual([['New']])
+
+		// A real keystroke's keydown clears the keyup guard set by refocusing after create.
+		await input.setValue('a')
+		await input.trigger('keydown', {key: 'a'})
+		await input.trigger('keyup', {key: 'a'})
+		vi.advanceTimersByTime(300)
+		await nextTick()
+		await wrapper.find('[role="option"]').trigger('click')
+
+		expect(wrapper.emitted('select')).toEqual([[{title: 'Alpha'}]])
+		expect(lastModelValue(wrapper)).toEqual([{title: 'Alpha'}])
+
+		wrapper.unmount()
+	})
+
+	it('selects two options in a row before modelValue syncs back', async () => {
+		const wrapper = mountMultiselect()
+		await openResults(wrapper)
+
+		const [alpha, beta] = wrapper.findAll('[role="option"]').map(o => o.element)
+		alpha.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))
+		beta.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))
+		await nextTick()
+
+		expect(wrapper.emitted('select')).toHaveLength(2)
+		expect(lastModelValue(wrapper)).toEqual([{title: 'Alpha'}, {title: 'Beta'}])
+
+		wrapper.unmount()
+	})
+
+	it('treats a null modelValue as no selection', async () => {
+		const wrapper = mountMultiselect({modelValue: null})
+		await openResults(wrapper)
+		await wrapper.find('[role="option"]').trigger('click')
+
+		expect(lastModelValue(wrapper)).toEqual([{title: 'Alpha'}])
+
+		wrapper.unmount()
+	})
+})
+
 describe('Multiselect.vue — creation-disabled hint', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
@@ -266,6 +333,195 @@ describe('Multiselect.vue — creation-disabled hint', () => {
 		await nextTick()
 
 		expect(wrapper.find('.search-result-hint').exists()).toBe(false)
+
+		wrapper.unmount()
+	})
+})
+
+describe('Multiselect.vue — capped results hint', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+		document.body.innerHTML = ''
+	})
+
+	function mountWithTotal(totalResults?: number, props: Record<string, unknown> = {}) {
+		return mount(Multiselect, {
+			attachTo: document.body,
+			props: {
+				modelValue: null,
+				searchResults,
+				label: 'title',
+				createPlaceholder: 'create',
+				selectPlaceholder: 'select',
+				totalResults,
+				...props,
+			},
+			global: {
+				mocks: {$t: (key: string, params?: Record<string, unknown>) => `${key} ${JSON.stringify(params)}`},
+			},
+		})
+	}
+
+	it('shows a non-selectable hint with the counts when the total exceeds the results', async () => {
+		const wrapper = mountWithTotal(57)
+		await openResults(wrapper)
+
+		const hint = wrapper.find('[role="listbox"] .search-result-hint')
+		expect(hint.text()).toBe('input.multiselect.moreResultsHint {"shown":2,"total":57}')
+		expect(hint.attributes('aria-disabled')).toBe('true')
+		expect(hint.element.hasAttribute('tabindex')).toBe(false)
+
+		wrapper.unmount()
+	})
+
+	it('does not show the hint when every match is listed', async () => {
+		const wrapper = mountWithTotal(2)
+		await openResults(wrapper)
+
+		expect(wrapper.find('[role="listbox"]').exists()).toBe(true)
+		expect(wrapper.find('.search-result-hint').exists()).toBe(false)
+
+		wrapper.unmount()
+	})
+
+	it('does not show the hint without results', async () => {
+		const wrapper = mountWithTotal(57, {
+			searchResults: [],
+			creationDisabledMessage: 'cannot create here',
+		})
+		await openResults(wrapper)
+
+		expect(wrapper.find('[role="listbox"]').text()).toBe('cannot create here')
+
+		wrapper.unmount()
+	})
+})
+
+describe('Multiselect.vue — createPinned', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+		document.body.innerHTML = ''
+	})
+
+	const duplicates = [{title: 'Alpha'}, {title: 'Alpha'}]
+
+	async function typeQuery(wrapper: VueWrapper, value: string) {
+		const input = wrapper.find('input[role="combobox"]')
+		await input.setValue(value)
+		await input.trigger('keyup')
+		vi.advanceTimersByTime(300)
+		await nextTick()
+		return input
+	}
+
+	it('shows the pinned create option last even when the query matches an existing option exactly', async () => {
+		const wrapper = mountMultiselect({creatable: true, createPinned: true, searchResults: duplicates})
+		await typeQuery(wrapper, 'Alpha')
+
+		const options = wrapper.findAll('[role="option"]')
+		expect(options).toHaveLength(3)
+		expect(options[2].classes()).toContain('is-create-option')
+		expect(options[2].classes()).toContain('is-pinned')
+		expect(wrapper.find('[role="listbox"]').classes()).toContain('has-pinned-create')
+
+		wrapper.unmount()
+	})
+
+	it('hides the create option on an exact match without createPinned', async () => {
+		const wrapper = mountMultiselect({creatable: true, searchResults: duplicates})
+		await typeQuery(wrapper, 'Alpha')
+
+		expect(wrapper.find('.is-create-option').exists()).toBe(false)
+
+		wrapper.unmount()
+	})
+
+	it('does not pin the create option without createPinned', async () => {
+		const wrapper = mountMultiselect({creatable: true, searchResults: duplicates})
+		await typeQuery(wrapper, 'Alp')
+
+		const options = wrapper.findAll('[role="option"]')
+		expect(options[options.length - 1].classes()).toContain('is-create-option')
+		expect(options[options.length - 1].classes()).not.toContain('is-pinned')
+		expect(wrapper.find('[role="listbox"]').classes()).not.toContain('has-pinned-create')
+
+		wrapper.unmount()
+	})
+
+	it('creates on Enter even when the query matches an existing option exactly', async () => {
+		const wrapper = mountMultiselect({creatable: true, createPinned: true, searchResults: [{title: 'Alpha'}]})
+		const input = await typeQuery(wrapper, 'Alpha')
+
+		await input.trigger('keyup', {key: 'Enter'})
+
+		expect(wrapper.emitted('create')).toEqual([['Alpha']])
+		expect(wrapper.emitted('select')).toBeUndefined()
+
+		wrapper.unmount()
+	})
+
+	it('ArrowDown moves from the input through the results to the create option', async () => {
+		const wrapper = mountMultiselect({creatable: true, createPinned: true, searchResults: duplicates})
+		const input = await typeQuery(wrapper, 'Alpha')
+		const options = wrapper.findAll('[role="option"]')
+
+		await input.trigger('keydown', {key: 'ArrowDown'})
+		expect(document.activeElement).toBe(options[0].element)
+
+		await options[0].trigger('keydown', {key: 'ArrowDown'})
+		expect(document.activeElement).toBe(options[1].element)
+
+		await options[1].trigger('keydown', {key: 'ArrowDown'})
+		expect(document.activeElement).toBe(options[2].element)
+
+		wrapper.unmount()
+	})
+
+	it('ArrowUp from the input jumps to the pinned create option', async () => {
+		const wrapper = mountMultiselect({creatable: true, createPinned: true, searchResults: duplicates})
+		const input = await typeQuery(wrapper, 'Alpha')
+
+		await input.trigger('keydown', {key: 'ArrowUp'})
+		expect(document.activeElement).toBe(wrapper.find('.is-create-option').element)
+
+		await wrapper.find('.is-create-option').trigger('keydown', {key: 'ArrowUp'})
+		expect(document.activeElement).toBe(wrapper.findAll('[role="option"]')[1].element)
+
+		wrapper.unmount()
+	})
+
+	it('ArrowUp from the input keeps its default behavior without createPinned', async () => {
+		const wrapper = mountMultiselect({creatable: true, searchResults: duplicates})
+		const input = await typeQuery(wrapper, 'Alp')
+		;(input.element as HTMLInputElement).focus()
+
+		const event = new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true, cancelable: true})
+		input.element.dispatchEvent(event)
+
+		expect(event.defaultPrevented).toBe(false)
+		expect(document.activeElement).toBe(input.element)
+
+		wrapper.unmount()
+	})
+
+	it('closes the list after selecting an existing option', async () => {
+		const wrapper = mountMultiselect({creatable: true, createPinned: true, multiple: false, modelValue: null, searchResults: duplicates})
+		await typeQuery(wrapper, 'Alpha')
+
+		await wrapper.findAll('[role="option"]')[0].trigger('click')
+		vi.advanceTimersByTime(300)
+		await nextTick()
+
+		expect(wrapper.emitted('select')).toEqual([[{title: 'Alpha'}]])
+		expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
 
 		wrapper.unmount()
 	})

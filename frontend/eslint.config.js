@@ -16,6 +16,7 @@ export default [
 	{
 		ignores: [
 			'**/*.test.ts',
+			'src/client/generated/**',
 		],
 	},
 	{
@@ -28,6 +29,28 @@ export default [
 		},
 		rules: {
 			'vikunja/icon-button-accessible-name': 'error',
+			'no-restricted-imports': ['error', {
+				paths: [
+					{
+						name: 'axios',
+						message: 'Use the generated v2 client.',
+					},
+				],
+				patterns: [
+					{
+						group: [
+							'axios/*',
+							'**/services',
+							'**/services/**',
+							'**/models',
+							'**/models/**',
+							'**/modelTypes',
+							'**/modelTypes/**',
+						],
+						message: 'Use generated API types and resource queries.',
+					},
+				],
+			}],
 
 			'quotes': ['error', 'single'],
 			'comma-dangle': ['error', 'always-multiline'],
@@ -121,6 +144,10 @@ export default [
 			'vue/no-setup-props-reactivity-loss': 'error',
 
 			'depend/ban-dependencies': 'warn',
+
+			// Existing violations live in eslint-suppressions.json; new ones fail.
+			'complexity': ['error', 20],
+			'max-depth': ['error', 3],
 
 			'no-restricted-syntax': ['error', {
 				selector: 'ForInStatement',

@@ -4,7 +4,7 @@
 		novalidate
 		@submit.prevent="submit"
 	>
-		<p>{{ $t('migrate.credentials.description', {name: migratorName}) }}</p>
+		<p>{{ $t(tokenOnly ? 'migrate.credentials.descriptionTokenOnly' : 'migrate.credentials.description', {name: migratorName}) }}</p>
 		<Message
 			v-if="error"
 			variant="danger"
@@ -22,7 +22,10 @@
 			type="url"
 			autocomplete="url"
 		/>
-		<fieldset class="field">
+		<fieldset
+			v-if="!tokenOnly"
+			class="field"
+		>
 			<legend class="label">
 				{{ $t('migrate.credentials.authMethod') }}
 			</legend>
@@ -108,21 +111,26 @@ import {useI18n} from 'vue-i18n'
 import FormField from '@/components/input/FormField.vue'
 import Message from '@/components/misc/Message.vue'
 
-import type {MigrationConfig} from '@/services/migrator/abstractMigration'
+export type MigrationCredentials =
+	| {url: string, token: string}
+	| {url: string, username: string, password: string}
 
 const props = withDefaults(defineProps<{
 	migratorName: string,
 	loading: boolean,
 	error: string,
+	defaultUrl?: string,
+	tokenOnly?: boolean,
 	apiKeyHelp?: string,
 	passwordHelp?: string,
 }>(), {
+	defaultUrl: '',
 	apiKeyHelp: '',
 	passwordHelp: '',
 })
 
 const emit = defineEmits<{
-	submit: [config: MigrationConfig],
+	submit: [config: MigrationCredentials],
 	clearError: [],
 }>()
 
@@ -131,7 +139,8 @@ const {t} = useI18n({useScope: 'global'})
 const urlPlaceholder = computed(() => `https://${props.migratorName.toLowerCase()}.example.com`)
 
 const authMethod = ref<'token' | 'password'>('token')
-const credentials = reactive({url: '', token: '', username: '', password: ''})
+// eslint-disable-next-line vue/no-setup-props-reactivity-loss -- each provider mounts a fresh form
+const credentials = reactive({url: props.defaultUrl, token: '', username: '', password: ''})
 const credentialsErrors = reactive<{
 	url: string | null,
 	token: string | null,

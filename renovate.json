@@ -12,23 +12,36 @@
       "timeout": 600000
     }
   ],
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 0,
+  "osvVulnerabilityAlerts": true,
   "packageRules": [
     {
-      "matchPackageNames": [
-        "happy-dom"
-      ],
-      "extends": [
-        "schedule:weekly"
-      ]
+      "matchManagers": ["npm"],
+      "matchFileNames": ["frontend/package.json"],
+      "matchPackageNames": ["emoji-picker-element-data"],
+      "postUpgradeTasks": {
+        "executionMode": "branch",
+        "workingDirTemplate": "frontend",
+        "installTools": {
+          "node": {},
+          "pnpm": {}
+        },
+        "commands": [
+          "pnpm install --prod --frozen-lockfile --ignore-scripts",
+          "node scripts/generate-emoji-search.mjs"
+        ],
+        "fileFilters": ["frontend/src/assets/emoji-search/index.bin"]
+      }
     },
     {
       "groupName": "caniuse-and-related",
       "matchPackageNames": [
         "caniuse-lite",
         "browserslist"
-      ],
-      "extends": [
-        "schedule:weekly"
       ]
     },
     {
@@ -55,10 +68,14 @@
       "matchDepTypes": [
         "devDependencies"
       ],
-      "groupName": "dev-dependencies",
-      "extends": [
-        "schedule:daily"
-      ]
+      "groupName": "dev-dependencies"
+    },
+    {
+      "description": "vue-tsc, typescript-eslint and the client generator don't support the native TS 7 compiler yet",
+      "matchPackageNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<7"
     },
     {
       "groupName": "playwright",
@@ -68,15 +85,62 @@
       ]
     },
     {
-      "description": "Update service containers used in CI at most once a week, in separate PRs",
+      "description": "Transitive pins exist for security only; alerts bypass the schedule",
+      "matchDepTypes": [
+        "pnpm-workspace.overrides"
+      ],
+      "groupName": "overrides",
+      "extends": [
+        "schedule:monthly"
+      ]
+    },
+    {
+      "description": "Never push a scoped override (pkg@N) across majors",
+      "matchDepTypes": [
+        "pnpm-workspace.overrides"
+      ],
+      "matchDepNames": [
+        "/^.+@/"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
       "matchManagers": [
         "github-actions"
       ],
-      "matchDatasources": [
-        "docker"
+      "matchDepTypes": [
+        "action"
+      ],
+      "groupName": "github-actions",
+      "extends": [
+        "schedule:monthly"
+      ]
+    },
+    {
+      "matchUpdateTypes": [
+        "digest"
       ],
       "extends": [
-        "schedule:weekly"
+        "schedule:monthly"
+      ]
+    },
+    {
+      "groupName": "aws-sdk-go",
+      "matchPackageNames": [
+        "github.com/aws/aws-sdk-go-v2{/,}**",
+        "github.com/aws/smithy-go"
+      ],
+      "extends": [
+        "schedule:monthly"
+      ]
+    },
+    {
+      "groupName": "golang.org/x",
+      "matchPackageNames": [
+        "golang.org/x/**"
       ]
     },
     {
@@ -87,6 +151,9 @@
       "matchManagers": [
         "mise",
         "nvm"
+      ],
+      "extends": [
+        "schedule:monthly"
       ]
     },
     {
@@ -97,7 +164,44 @@
       "matchManagers": [
         "mise",
         "npm"
+      ],
+      "extends": [
+        "schedule:monthly"
       ]
+    },
+    {
+      "description": "xgo images are rebuilt per go release",
+      "groupName": "go",
+      "matchDepNames": [
+        "go",
+        "ghcr.io/techknowlogick/xgo"
+      ],
+      "matchManagers": [
+        "gomod",
+        "mise",
+        "dockerfile"
+      ],
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "minimumReleaseAge": "2 days"
+    },
+    {
+      "description": "Let renovate move the floating go-1.N.x tag on go minors",
+      "matchDepNames": [
+        "ghcr.io/techknowlogick/xgo"
+      ],
+      "versioning": "regex:^go-(?<major>\\d+)\\.(?<minor>\\d+)\\.x$"
+    },
+    {
+      "description": "yaegi v2 is experimental upstream and needs a plugin loader rewrite",
+      "matchPackageNames": [
+        "github.com/traefik/yaegi"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
     }
   ]
 }

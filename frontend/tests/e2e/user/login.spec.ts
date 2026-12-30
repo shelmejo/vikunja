@@ -36,6 +36,17 @@ async function login(page: Page): Promise<void> {
 	await expect(page).toHaveURL('/')
 }
 
+async function storeExpiredToken(page: Page): Promise<void> {
+	// exp is relative to the fixed clock from beforeEach.
+	const payload = Buffer.from(JSON.stringify({
+		id: 1,
+		type: 1,
+		exp: Math.floor(1625656161057 / 1000) - 3600,
+	})).toString('base64')
+	await page.goto('/login')
+	await page.evaluate(token => localStorage.setItem('token', token), `header.${payload}.signature`)
+}
+
 test.describe('Login', () => {
 	test.beforeEach(async ({page, apiContext}) => {
 		await UserFactory.create(1, {username: credentials.username})
@@ -47,6 +58,51 @@ test.describe('Login', () => {
 		await login(page)
 		await expect(page.locator('main h1')).toContainText(credentials.username)
 	})
+
+	for (const scenario of ['typed', 'blurred', 'retried', 'autofilled'] as const) {
+		test(`Should log in with Enter without flashing a password validation error (${scenario})`, async ({page}) => {
+			await page.goto('/login')
+			await page.locator('#username').fill(credentials.username)
+			if (scenario === 'retried') {
+				await page.getByRole('button', {name: 'Login', exact: true}).click()
+				await expect(page.locator('#password-error')).toBeVisible()
+			}
+			if (scenario === 'autofilled') {
+				await page.locator('#password').evaluate((input: HTMLInputElement, password) => {
+					input.value = password
+				}, credentials.password)
+			} else {
+				await page.locator('#password').pressSequentially(credentials.password)
+			}
+			if (scenario === 'blurred') {
+				await page.locator('#password').press('Tab')
+				await page.locator('#password').focus()
+			}
+			// Keep the form mounted while debounced validation runs.
+			await page.route('**/api/v2/login', async route => {
+				const response = await route.fetch()
+				await new Promise(resolve => setTimeout(resolve, 300))
+				await route.fulfill({response})
+			})
+			const errors = await page.evaluateHandle(() => {
+				const errors: string[] = []
+				const observer = new MutationObserver(() => {
+					const error = document.querySelector('#password-error')
+					if (error) errors.push(error.textContent ?? '')
+				})
+				observer.observe(document.body, {childList: true, subtree: true, characterData: true})
+				return errors
+			})
+
+			await page.locator('#password').press('Enter')
+			await expect(page).toHaveURL('/')
+			await expect(page.locator('main h1')).toContainText(credentials.username)
+			expect(await errors.jsonValue()).toEqual([])
+			await errors.dispose()
+			await page.reload()
+			await expect(page.locator('main h1')).toContainText(credentials.username)
+		})
+	}
 
 	test('Should fail with a bad password', async ({page}) => {
 		const fixture = {
@@ -69,6 +125,57 @@ test.describe('Login', () => {
 	test('Should redirect to /login when no user is logged in', async ({page}) => {
 		await page.goto('/')
 		await expect(page).toHaveURL(/\/login/)
+	})
+
+	test('Should refresh an expired token without a refresh cookie once and then drop it', async ({page}) => {
+		const refreshRequests: string[] = []
+		page.on('request', request => {
+			if (request.url().includes('/user/token/refresh')) {
+				refreshRequests.push(request.url())
+			}
+		})
+
+		await storeExpiredToken(page)
+
+		await page.goto('/')
+		await expect(page).toHaveURL(/\/login/)
+		await expect(page.locator('input[id=username]')).toBeVisible()
+		await expect.poll(() => page.evaluate(() => localStorage.getItem('token'))).toBeNull()
+		expect(refreshRequests).toHaveLength(1)
+		expect(refreshRequests[0]).toContain('/api/v2/')
+
+		await page.reload()
+		await expect(page.locator('input[id=username]')).toBeVisible()
+		expect(refreshRequests).toHaveLength(1)
+	})
+
+	test('Should use the server config when an expired session is rejected before it loads', async ({page}) => {
+		await storeExpiredToken(page)
+
+		await page.route('**/api/v2/info', async route => {
+			const response = await route.fetch()
+			const config = await response.json()
+			config.auth.local.registration_enabled = false
+			config.auth.openid_connect = {
+				enabled: true,
+				providers: [{
+					name: 'Example SSO',
+					key: 'example',
+					auth_url: 'https://sso.example.com/auth',
+					client_id: 'vikunja',
+				}],
+			}
+			await expect.poll(() => page.evaluate(() => localStorage.getItem('token'))).toBeNull()
+			await route.fulfill({
+				response,
+				json: config,
+			})
+		})
+
+		await page.goto('/')
+		await expect(page).toHaveURL(/\/login/)
+		await expect(page.getByRole('button', {name: 'Example SSO'})).toBeVisible()
+		await expect(page.getByRole('link', {name: 'Create account'})).toBeHidden()
 	})
 
 	test('Should not show login form inside authenticated app shell after login', async ({page}) => {

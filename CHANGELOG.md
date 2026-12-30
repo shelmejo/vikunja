@@ -7,6 +7,2280 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 All releases can be found on https://code.vikunja.io/vikunja/releases.
 
+## [2.9.1] - 2026-12-18
+
+### Bug Fixes
+
+* *(build)* Give each parallel upx run its own output file
+
+### Dependencies
+
+* *(deps)* Update dependency vue-i18n to v11.5.1 (#4794)
+
+## [2.9.0] - 2026-12-18
+
+### Bug Fixes
+
+* *(api)* Honour service.enableuserdeletion on v2 deletion routes
+* *(api-v2)* Honour ?format=markdown on PATCH
+* *(api/v2)* Hash the response body for read ETags
+* *(assignees)* Preload project members when the input itself gets focus
+* *(attachments)* Show 1024 of a unit as one of the next unit (#4420)
+* *(attachments)* Hide internal upload error text
+* *(attachments)* Use inert download types and restrict editor image sources
+* *(audit)* Cap the request path stored in admin access denied entries
+* *(audit)* Cap the client-chosen request id in audit entries
+* *(auth)* Validate password before Enter submission
+* *(auth)* Require a password model in every form
+* *(auth)* Stop email confirm link looping for signed-in users (#4463)
+* *(auth)* Ignore cancelled user refreshes when the API changes
+* *(auth)* Refuse cookie token refresh from wildcard-port CORS origins
+* *(auth)* Revoke reset and pending email tokens on credential changes
+* *(auth)* Rotate pending authenticators and enforce one per user
+* *(auth)* Return consistent login errors for inactive accounts
+* *(auth)* Honor the local login setting for password authentication
+* *(auth)* Match external issuer and subject exactly across database collations
+* *(avatar)* Require 200 and cap the gravatar response size
+* *(bots)* Reserve locked status for administrators
+* *(caldav)* Ignore a saved filter's sort when only its newest update is asked for
+* *(caldav)* Accept request bodies declaring an ASCII-compatible encoding
+* *(caldav)* Create a task under its body's UID when the URL names nothing
+* *(caldav)* Keep the stored title when an update has no SUMMARY
+* *(caldav)* Answer a missing calendar like an unreadable one
+* *(caldav)* Derive task ETags from the rendered VTODO
+* *(caldav)* Export a VTODO's end as DURATION instead of DTEND
+* *(caldav)* Stop unescaping VTODO descriptions twice
+* *(caldav)* Keep escaped commas inside a CATEGORIES value
+* *(caldav)* Render RELATED-TO lines in a stable order
+* *(caldav)* Answer each task once in calendar-multiget
+* *(caldav)* Answer supported-report-set on calendars
+* *(caldav)* Answer current-user-privilege-set on calendars
+* *(caldav)* Bound token issuance and login comparisons
+* *(ci)* Describe PR head commit in preview builds
+* *(ci)* Skip closed PRs when setting turn labels
+* *(ci)* Check out the approved PR head sha in preview workflow
+* *(ci)* Keep fetching the PR ref and verify the approved sha
+* *(ci)* Ignore future-dated commits in review turn label
+* *(ci)* Pin mage version in release workflow
+* *(config)* Zero-pad a configured overdue reminder time to HH:MM
+* *(cron)* Recover panicking jobs and report them to Sentry
+* *(datepicker)* Scroll quick select instead of growing the popup
+* *(db)* Restore empty string values as null for nullable unique columns (#4389)
+* *(db)* Reserve the SQLite writer before CRUD permission checks
+* *(db)* Panic instead of exiting when a transaction cannot begin
+* *(desktop)* Sign and notarize macOS builds
+* *(desktop)* Update electron-builder to 26.18.0
+* *(desktop)* Validate the quick entry shortcut before registering it
+* *(dev)* Verify scalar bundle checksum before writing
+* *(doctor)* Share the single-connection database ping with health checks
+* *(dropdown)* Style slotted dividers with the theme border color
+* *(dropdown)* Keep the surrounding dialog open when Escape closes the menu
+* *(dump)* Preserve NULL values in database dumps
+* *(editor)* Show code copy buttons only in preview mode
+* *(editor)* Let the slash and emoji menus handle Escape before discarding the edit
+* *(editor)* Defer preview editing controls
+* *(editor)* Convert typed markdown links into links
+* *(editor)* Make bare URLs in existing task content clickable (#4660)
+* *(editor)* Enforce safe link relationships on parse and render
+* *(events)* Cap concurrent handlers at 30% of the database pool
+* *(files)* Enforce byte-accurate upload and body limits
+* *(filters)* Apply stored search text of saved filters
+* *(filters)* Remove duplicate focus ring on filter input editor
+* *(filters)* Use filter-specific placeholders for label and assignee inputs
+* *(filters)* Open date picker on click with prosemirror-view 1.43+
+* *(filters)* Discard stale autocomplete results after edits
+* *(filters)* Cap expanded size of bucket_id replacements
+* *(filters)* Reject empty filter buckets combined with or
+* *(frontend)* Keep message text readable inside modals
+* *(frontend)* Respect a view's include subprojects setting in gantt
+* *(frontend)* Don't move a task to the project of the task row it is dropped on
+* *(frontend)* Keep the list view's drag group stable so tasks can be reordered in dev
+* *(frontend)* Say reload in the update notification (#4384)
+* *(frontend)* Use border-block-end where border-bottom was intended (#4293)
+* *(frontend)* Show new api token in a code element
+* *(frontend)* Show new caldav token in a code element
+* *(frontend)* Render the saved filter icon like other sidebar icons (#4488)
+* *(frontend)* Stop the project card title clamp from clipping its shadow and descenders
+* *(frontend)* Pick the project card text tone from the background, independent of the theme
+* *(frontend)* Derive next kanban bucket page from loaded tasks
+* *(frontend)* Load more tasks into kanban buckets that cannot scroll
+* *(frontend)* Offer the migration form again when a failed attempt imported nothing
+* *(frontend)* Keep view filters while a task modal is open
+* *(frontend)* Replace removed useNow interval option with scheduler
+* *(frontend)* Pass story layout width as number for histoire beta.2
+* *(frontend)* Hide project navigation and attachments in task prints
+* *(frontend)* Move sidebar drag handle out of the project link
+* *(frontend)* Keep sidebar drag handle clickable and aligned in RTL
+* *(frontend)* Detach native dragend before a list unmounts
+* *(frontend)* Require a non-Shift modifier when recording the quick entry shortcut
+* *(frontend)* Show OpenID callback error text only when state matches
+* *(frontend)* Return home after removing your own share
+* *(gantt)* Bars drawn one day late after a DST fall-back (#4359)
+* *(health)* Ping the database without reserving a second connection
+* *(import)* Bound CSV records before parsing and cap retained fields
+* *(import)* Limit buckets per destination view
+* *(import)* Enforce remaining storage while spooling Trello and Todoist files
+* *(import)* Spool project backgrounds within the storage budget
+* *(kanban)* Stop bucket search leaking into other filter buckets
+* *(kanban)* Fill bucket task count on list endpoint with expand=count
+* *(kanban)* Toggle completion when Cmd-clicking a task title
+* *(kanban)* Reject sidebar projects dropped into task lists
+* *(kanban)* Put a repeating task in the fallback bucket when it had none
+* *(kanban)* Fill details for tasks shown in several filter buckets
+* *(kanban)* Apply each filter bucket's own include-nulls setting
+* *(kanban)* Swap bucket filters when the request includes nulls
+* *(kanban)* Apply the bucket search on single-bucket loads
+* *(labels)* Autocomplete existing labels on Enter (#4415)
+* *(labels)* Reject labels without an existing id in bulk replace
+* *(labels)* Return the stored labels after an update
+* *(license)* Cap the license server response size
+* *(lint)* Disable new stylelint 18 rules in vue files
+* *(mage)* Allow the e2e frontend origin to refresh sessions
+* *(mcp)* Use documented filters in plan-my-day
+* *(mcp)* Hide bucket_id from task update tools and point to task_bucket_update
+* *(metrics)* Share one registry across event and HTTP startup
+* *(migration)* Skip task relation index when relation_kind is TEXT on mysql
+* *(migration)* Zero-pad stored overdue tasks reminder times
+* *(migration)* Read migration status without a transaction
+* *(migration)* Keep the mapped project name for single-project csv imports
+* *(migration)* Don't set an attachment as cover when the import has none
+* *(migration)* Keep trello attachments on disk instead of in memory
+* *(migration)* Keep todoist attachments on disk instead of in memory
+* *(migration)* Don't set an empty trello attachment as cover
+* *(migration)* Restore imported kanban bucket references after view creation
+* *(migration)* Authenticate Todoist attachment downloads
+* *(migration)* Linkify bare URLs in WeKan imports
+* *(migration)* Linkify bare URLs in Trello imports
+* *(migration)* Linkify bare URLs in Kaneo imports
+* *(migration)* Import Microsoft To Do due dates on the intended day
+* *(migration)* Place Microsoft To Do due dates in the user's timezone
+* *(migration)* Read the user's timezone from the DB for To Do imports
+* *(migration)* Keep a failing failure report from re-running the import
+* *(migration)* Retry incomplete Microsoft To Do pages
+* *(migration)* Retry Todoist snapshot and page reads
+* *(migration)* Retry Planka reads within the import budget
+* *(migration)* Share the retry limit across Kaneo JSON reads
+* *(migration)* Retry individual Trello pages and attachment metadata
+* *(migration)* Delete shares and invite links of deleted teams
+* *(migration)* Stop todoist pagination on repeated cursor or page cap
+* *(migration)* Preserve shared attachments across export and import
+* *(migration)* Update only the cover column when importing attachments
+* *(migration)* Disable stale project webhooks after access loss
+* *(migration)* Show the error in the migration failed mail
+* *(modal)* Ignore cancel events bubbling up from inside the dialog
+* *(models)* Keep subproject task positions when recalculating a view
+* *(models)* Close and stream attachment files when duplicating
+* *(models)* Require access to configured webhook projects
+* *(models)* Delete webhooks with their owner's account
+* *(multiselect)* Keep search results out of the tab order
+* *(multiselect)* Stop Enter from submitting the surrounding form while results are open
+* *(multiselect)* Position search results with floating-ui
+* *(multiselect)* Stop animating input width on first selection
+* *(navigation)* Highlight trash on both tabs
+* *(openid)* Do not exit the process when a required provider is down on a request
+* *(popup)* Slide popup over its anchor when neither side fits
+* *(previews)* Fit attachments within a bounded portrait height
+* *(projects)* Order project list by id after position so pages don't skip projects
+* *(projects)* Resolve identifiers only among projects the caller can read
+* *(projects)* Deny deletion and archive changes through share links
+* *(pwa)* Isolate API requests and clear runtime responses on upgrade and logout
+* *(quick-add)* Ignore trailing whitespace after ordinal dates
+* *(quick-add-magic)* Don't cut a longer label out of the title (#4414)
+* *(quick-add-magic)* Parse repeat words in any case (#4399)
+* *(quick-add-magic)* Only match date words that end the word (#4400)
+* *(quick-add-magic)* Remove the matched repeat period, not an earlier word (#4422)
+* *(reminders)* Don't let read-only users open the reminder editor
+* *(reminders)* Use the regular date picker for date and time reminders
+* *(reminders)* Use the user's local date for overdue reminder time
+* *(renovate)* Match the dep type of pnpm-workspace.yaml overrides
+* *(renovate)* Block major bumps of scoped overrides again
+* *(renovate)* Update digests monthly again
+* *(renovate)* Open the whole weekly batch on monday
+* *(restore)* Derive json columns from registered tables
+* *(restore)* Only reset id sequences of tables with a serial id
+* *(richtext)* Only write valid usernames as raw mention markdown
+* *(richtext)* Resolve mentions only for users with project access
+* *(richtext)* Bound request Markdown and reject excessive nesting
+* *(routes)* Let service.trustedproxies narrow proxy trust
+* *(search)* Match short words exactly on ParadeDB
+* *(search)* Prefix-match short words on ParadeDB
+* *(security)* Disable MPTCP in the OpenRC service
+* *(sentry)* Strip invite fragment from streamed navigation spans
+* *(sentry)* Keep v10 data collection defaults
+* *(sentry)* Filter detached node exceptions on translated pages
+* *(sentry)* Redact share credentials in paths and fragments
+* *(sentry)* Redact OAuth callback codes, state and tokens
+* *(sentry)* Stop recording session replays
+* *(sessions)* Delete pending OAuth codes when revoking all sessions
+* *(settings)* Show chosen quick add default reminders
+* *(shares)* Require project admin and scope reads by project
+* *(task)* Save the task color once it is picked, not while dragging (#4648)
+* *(task)* Patch only the title or description when saving them
+* *(task)* Stop detail view saves from reverting an in-flight title or description
+* *(task)* Return related tasks in a fixed order
+* *(task)* Return the stored reminders after an update
+* *(task-detail)* Align spacing, hover and focus styles across sidebar controls
+* *(task-detail)* Name the date picker buttons after their property
+* *(task-detail)* Keep a cleared end date empty
+* *(task-heading)* Keep save status from squeezing the title
+* *(tasks)* Don't reorder tasks in a list that includes subprojects
+* *(tasks)* Create subtasks from tab-indented lists (#4419)
+* *(tasks)* Stop tagging task assignees read-only
+* *(tasks)* Do not echo unstored relations on task creation
+* *(tasks)* Return the stored bucket instead of echoing bucket_id on update
+* *(tasks)* Bump updated timestamps in the request transaction
+* *(tasks)* Cap bulk task updates at 250 tasks
+* *(tasks)* Move the bulk selection conflict to error code 4045
+* *(tasks)* Restore recurring schedule when undoing completion
+* *(tasks)* Use the same completion and undo on Kanban and related tasks
+* *(teams)* Delete shares and invite links of empty sso teams
+* *(teams)* Only clean up empty teams that have an external id
+* *(test)* Keep generated ids clear of fixed test ids on MySQL
+* *(tokens)* Check expansion scopes across query key casing
+* *(user)* Vertically center avatar and name
+* *(user)* Keep caller's FrontendSettings decoded after UpdateUser
+* *(user)* Only list own bots with project access in project user search
+* *(user)* Compare token cleanup cutoff in UTC
+* *(user)* Invalidate previous password reset tokens on request
+* *(user)* Invalidate previous account deletion tokens on request
+* *(user)* Keep a disabled account disabled on lockout and password reset
+* *(user)* Stop UpdateUser from writing the status column
+* *(user)* Return the authenticated user's own email on GET /user
+* *(users)* Respect email discovery in project searches
+* *(users)* Bound display names and decode only the initial for avatars
+* *(veans)* Report the task and finished steps when create or update fails midway
+* *(veans)* Treat scrapped tasks as not done
+* *(veans)* Make claim idempotent
+* *(veans)* Keep e2e runs out of the macOS keychain
+* *(veans)* Cap server-driven list pagination
+* *(veans)* Strip control characters from project titles in the picker
+* *(veans)* Sanitize config- and server-derived values in prime prompt
+* *(views)* Keep saved sort when re-opening the current project
+* *(webhooks)* Load the event project as the webhook creator
+* *(webhooks)* Check account and bot owner status before dispatch
+* Default the overdue tasks reminder time to 09:00 ([aa67395](aa67395684ea25016c16b6677b8c26c3913ca2d8))
+
+### Dependencies
+
+* *(deps)* Update postgres:18 docker digest to e3d24f6
+* *(deps)* Update dependency @intlify/shared@<11.4.14 to v11.4.18
+* *(deps)* Update dependency ip-address to v10.7.6
+* *(deps)* Update dependency basic-ftp to v6.2.6
+* *(deps)* Update module github.com/wneessen/go-mail to v0.8.2
+* *(deps)* Update module golang.org/x/crypto to v0.59.0 [security]
+* *(deps)* Update dependency @intlify/shared@<11.4.14 to v11.4.19
+* *(deps)* Update postgres:18 docker digest to 2ea8630
+* *(deps)* Bump go.opentelemetry.io/otel/trace from 1.42.0 to 1.47.0
+* *(deps)* Bump go-sdk to main for the MCP skills extension
+* *(deps)* Update docker/dockerfile:1 docker digest to 572cebb
+* *(deps)* Replace dependency @tsconfig/node24 with @tsconfig/node26 (#4507)
+* *(deps)* Update dependency ws to v8.23.0 [security]
+* *(deps)* Update node.js to v26.14.0
+* *(deps)* Update github-actions
+* *(deps)* Update dependency tar to v8 [security]
+* *(deps)* Update dependency @intlify/shared@<11.4.14 to v11.4.22 [security]
+* *(deps)* Update dependency dompurify to v3.5.0 [security]
+* *(deps)* Bump terser from 5.51.2 to 5.51.4 in /frontend
+* *(deps)* Bump cross-spawn from 7.0.6 to 7.1.2 in /desktop
+* *(deps)* Update dependency minimatch to v11.0.8 [security]
+* *(deps)* Update dependency vue-i18n to v11.4.22 [security]
+* *(deps)* Update go-oidc to v3.22.0 and go-jose to v4.1.9
+* *(deps)* Update dependency minimatch to v11.0.10 [security]
+* *(deps)* Update postgres:18 docker digest to 64c8b0d
+* *(deps)* Update dependency @intlify/shared@<11.4.14 to v11.4.25
+* *(deps)* Update dependency go to v1.27.4 (#4583)
+* *(deps)* Update dependency @intlify/unplugin-vue-i18n to v11.2.9 (#4585)
+* *(deps)* Update dependency nanoid to v6.0.2 (#4587)
+* *(deps)* Update dependency dompurify to v3.5.1 (#4586)
+* *(deps)* Update module github.com/arran4/golang-ical to v0.3.8 (#4590)
+* *(deps)* Update module github.com/go-ldap/ldap/v3 to v3.4.15 (#4592)
+* *(deps)* Update module github.com/coder/websocket to v1.8.16 (#4591)
+* *(deps)* Update module github.com/huandu/go-clone/generic to v1.7.5 (#4593)
+* *(deps)* Update module github.com/mattn/go-sqlite3 to v1.14.53 (#4595)
+* *(deps)* Update module github.com/traefik/yaegi to v0.16.3
+* *(deps)* Update module github.com/labstack/echo/v5 to v5.4.7 (#4594)
+* *(deps)* Update module xorm.io/xorm to v1.4.3 (#4598)
+* *(deps)* Update axllent/mailpit docker tag to v1.34.1 (#4599)
+* *(deps)* Update node.js to v26.14.0 (#4602)
+* *(deps)* Update overrides (#4603)
+* *(deps)* Update dependency @playwright/test to v1.65.2 (#4600)
+* *(deps)* Update dependency @sentry/vue to v10.78.0 (#4606)
+* *(deps)* Update aws-sdk-go (#4605)
+* *(deps)* Update golang.org/x (#4613)
+* *(deps)* Update dependency express to v5.3.0 (#4609)
+* *(deps)* Update module charm.land/bubbletea/v2 to v2.2.0 (#4614)
+* *(deps)* Update module github.com/jackc/pgx/v5 to v5.13.0 (#4621)
+* *(deps)* Update module src.techknowlogick.com/xormigrate to v1.8.0 (#4627)
+* *(deps)* Update module github.com/spf13/afero to v1.16.1 (#4625)
+* *(deps)* Update module github.com/prometheus/client_golang to v1.25.0 (#4623)
+* *(deps)* Update tiptap to v3.35.1 (#4628)
+* *(deps)* Update dependency vue-i18n to v11.4.25 (#4589)
+* *(deps)* Update dependency marked to v18.4.0 (#4610)
+* *(deps)* Update pnpm to v12.26.0 (#4604)
+* *(deps)* Update dependency emoji-picker-element-data to v1.9.0 (#4608)
+* *(deps)* Update module github.com/adlio/trello to v1.14.0 (#4616)
+* *(deps)* Update module github.com/go-sql-driver/mysql to v1.11.0 (#4619)
+* *(deps)* Update module github.com/getsentry/sentry-go to v0.50.0 (#4618)
+* *(deps)* Update module charm.land/lipgloss/v2 to v2.1.1 (#4615)
+* *(deps)* Update module github.com/danielgtaylor/huma/v2 to v2.41.0 (#4617)
+* *(deps)* Update module github.com/jaswdr/faker/v2 to v2.10.0 (#4622)
+* *(deps)* Update module mvdan.cc/xurls/v2 to v2.7.0 (#4626)
+* *(deps)* Update dependency @tanstack/vue-query to v5.108.5 (#4607)
+* *(deps)* Update dependency rollup to v4.70.0 (#4601)
+* *(deps)* Update dependency vue to v3.5.47 (#4588)
+* *(deps)* Update dependency pinia to v4.1.0 (#4611)
+* *(deps)* Update module github.com/golang-jwt/jwt/v5 to v5.4.0 (#4620)
+* *(deps)* Update module github.com/redis/go-redis/v9 to v9.24.1 (#4624)
+* *(deps)* Update postgres docker tag to v19
+* *(deps)* Update dev-dependencies
+* *(deps)* Keep typescript on 6.x
+* *(deps)* Update module go.yaml.in/yaml/v3 to v4
+* *(deps)* Migrate skill frontmatter parsing to go.yaml.in/yaml/v4
+* *(deps)* Update vueuse to v15
+* *(deps)* Update dependency @sentry/vue to v11
+* *(deps)* Update module github.com/yuin/goldmark/v2 to v2.1.17 (#4597)
+* *(deps)* Deny msw build script pulled in by histoire
+* *(deps)* Update dependency vue-router to v5.6.1 (#4612)
+* *(deps)* Lock file maintenance
+* *(deps)* Update dependency vue-i18n to v11.4.29
+* *(deps)* Update module github.com/labstack/echo/v5 to v5.5.0
+* *(deps)* Update module charm.land/bubbletea/v2 to v2.3.0
+* *(deps)* Update module github.com/arran4/golang-ical to v0.4.0
+* *(deps)* Update dependency @sentry/vue to v11.26.0
+* *(deps)* Update node.js to v26.15.0
+* *(deps)* Update dependency @playwright/test to v1.66.0
+* *(deps)* Update axllent/mailpit docker tag to v1.35.1
+* *(deps)* Update golang.org/x
+* *(deps)* Update tiptap to v3.35.2
+* *(deps)* Update module github.com/mattn/go-sqlite3 to v1.14.55
+* *(deps)* Update module github.com/google/jsonschema-go to v0.4.4
+* *(deps)* Update dependency go to v1.27.5
+* *(deps)* Update module github.com/getsentry/sentry-go to v0.50.1
+* *(deps)* Update dependency marked to v18.4.1
+* *(deps)* Update dependency rollup to v4.70.2
+* *(deps)* Update dependency @tanstack/vue-query to v5.108.7
+* *(deps)* Update softprops/action-gh-release action to v3.0.6 (#4718)
+* *(deps)* Update aws-sdk-go (#4719)
+* *(deps)* Update node.js to v26.15.0 (#4720)
+* *(deps)* Update module golang.org/x/net to v0.65.0 (#4724)
+* *(deps)* Update overrides (#4717)
+* *(deps)* Update pnpm to v12.29.0 (#4721)
+* *(deps)* Update dependency vue-router to v5.7.1
+* *(deps)* Update dependency @sentry/vue to v11.27.0 (#4722)
+* *(deps)* Update dependency vue-i18n to v11.5.0
+* *(deps)* Update dev-dependencies (#4789)
+* *(deps)* Update node.js to df75aad
+* *(deps)* Update ghcr.io/techknowlogick/xgo:go-1.27.x docker digest to b428ce1 (#4786)
+* *(deps)* Update overrides (#4791)
+* *(deps)* Update postgres:19 docker digest to ffa9a69 (#4788)
+* *(deps)* Update github-actions (#4790)
+* *(deps)* Update dependency marked to v18.4.2 (#4792)
+* *(deps)* Update module github.com/zalando/go-keyring to v0.2.9 (#4796)
+* *(deps)* Update module charm.land/bubbletea/v2 to v2.4.1 (#4800)
+* *(deps)* Update aws-sdk-go (#4798)
+* *(deps)* Update module github.com/yuin/goldmark/v2 to v2.2.0 (#4801)
+* *(deps)* Update module golang.org/x/crypto to v0.62.0 (#4802)
+* *(deps)* Update dependency rollup to v4.71.0 (#4797)
+
+### Documentation
+
+* *(ai)* Call Sentry tools directly in the sentry-triage skill (#4405)
+* *(config)* Mention offline license tokens for license.key
+* *(config)* Correct trustedproxies and ipextractionmethod comments
+* *(config)* Describe the import storage and CSV field limits
+* *(frontend)* Explain the emoji search model license
+* *(search)* Note exact scoring of short words
+* *(search)* Drop obsolete BM25 note for short words
+* *(security)* List more recurring reports that are not vulnerabilities
+* *(veans)* Shorten agent prompt and require terse task text
+* *(veans)* Document --attach and attachments in prime
+* *(veans)* Teach prime how to embed screenshots in comments
+* Explain review status labels for contributors ([d38d0d1](d38d0d17e25e67db9a0d01712fb4afa158f9e16a))
+* Document complexity budgets and suppression baseline ([cb98afd](cb98afd5f810d78aefd67bff5018b55be6774046))
+* Document the mutation testing job ([e6b06ef](e6b06ef3d12c2f229a9921c204a7d10ae6805967))
+* Cover frontend mutation testing ([914c0c2](914c0c293dc20ffe66a83cea0db242b0ef22ac66))
+* Describe mutation groups and thresholds ([7d83fa9](7d83fa967926dfee140c1e353914f4ea7234db7d))
+* Note exact CORS origin for split-port dev setups ([df001ad](df001ad2ade9ecd36b07db51fa54f44146321683))
+
+### Features
+
+* *(admin)* Add model action to update another user's settings
+* *(admin)* Edit a user's general settings from the admin panel
+* *(admin)* Show user avatar and display name in the admin user list
+* *(admin)* Record changed setting names in the admin settings audit entry
+* *(api)* Add v2 admin routes for user general settings
+* *(api)* Include task details in time entry responses
+* *(api)* Support label changes in bulk task updates
+* *(api)* Add /api/v2 task reference routes
+* *(api)* Add an action to enable a disabled webhook
+* *(api)* Accept delete_webhooks on access removal routes
+* *(api)* Accept revoke_link_shares on access removal routes
+* *(api)* Accept cleanup choices on project moves
+* *(api)* Accept ask_before_access_loss on project moves
+* *(api)* Accept the bulk task selector on v2
+* *(api)* Return the calling API token’s permissions on token checks
+* *(api-tokens)* Rotate secrets in place
+* *(attachments)* Collapsible section with detailed, list and gallery views
+* *(attachments)* Share files when duplicating tasks and projects
+* *(caldav)* Set the project color through PROPPATCH calendar-color
+* *(caldav)* Answer calendar-color in collection PROPFIND
+* *(caldav)* Add the replacement semantics and representation of a VTODO
+* *(caldav)* Add the Calendar resource for projects, saved filters and favorites
+* *(caldav)* Add GetObject, PutObject, PutCollectionObject, DeleteObject and ListObjects
+* *(caldav)* Add GetCalendar, describing a calendar without loading its tasks
+* *(caldav)* Add multistatus writer
+* *(caldav)* Answer errors through the app's error handler
+* *(caldav)* Add typed request targets
+* *(caldav)* Answer OPTIONS, GET and HEAD through the domain layer
+* *(caldav)* Answer PUT and DELETE through the domain layer
+* *(caldav)* Add ListCalendars, GetOwner and SyncToken
+* *(caldav)* Answer PROPFIND in-house from the domain layer
+* *(caldav)* List a calendar's changes since a sync token through the domain layer
+* *(caldav)* Add GetObjects for multiget
+* *(caldav)* Answer REPORT in-house with real time-range filters
+* *(caldav)* Add SetCalendarColor and the access a calendar grants
+* *(caldav)* Answer PROPPATCH in-house through SetCalendarColor
+* *(caldav)* Issue API tokens from CalDAV settings
+* *(caldav)* Let users select token expiry
+* *(caldav)* Allow naming tokens in the creation form
+* *(checkbox)* Support mixed selections
+* *(ci)* Include PR number in preview build version
+* *(ci)* Add script deciding waiting for review/reply labels
+* *(ci)* Reconcile turn labels on PR events and hourly
+* *(ci)* Close PRs with canned message on close/* label
+* *(cli)* Add license instance-id command
+* *(color-picker)* Allow hiding the reset button
+* *(config)* Add service.restrictsearchtoexternalteams setting
+* *(config)* Rename the import storage quota to migration.maxuserstorage
+- **BREAKING**: rename the import storage quota to migration.maxuserstorage
+* *(db)* Report sustained pool exhaustion and transaction callers
+* *(editor)* Add copy buttons to code blocks
+* *(emoji)* Replace reaction picker with native Vue component
+* *(emoji)* Load emoji data from emoji-picker-element-data package
+* *(emoji)* Hide emoji the OS cannot render
+* *(filters)* Add canonical simple filter queries
+* *(filters)* Add simple and advanced filter editor
+* *(frontend)* Offer include subprojects in list, table and gantt views
+* *(frontend)* Let tasks be reordered in a list that includes subprojects
+* *(frontend)* Show last change in task glance tooltip (#4385)
+* *(frontend)* Sort overview tasks by priority within the same due date (#4370)
+* *(frontend)* Show when a kanban card was last changed (#4386)
+* *(frontend)* Show a star icon for the favorites pseudo project in the sidebar
+* *(frontend)* Show a shared icon on shared projects in the sidebar and project cards
+* *(frontend)* Tell from a blurhash whether a background is light
+* *(frontend)* Ratchet complexity and max-depth with eslint suppressions
+* *(frontend)* Add useViewRouteQuery reading the backdrop view query
+* *(frontend)* Parse task refs and resolve task ids by project index
+* *(frontend)* Open tasks by project identifier and index at /tasks/PROJ-12
+* *(frontend)* Add local semantic search to the emoji picker
+* *(frontend)* Fuse literal and semantic emoji search rankings
+* *(frontend)* Add task references query module
+* *(frontend)* Show task references in the task detail
+* *(frontend)* Show the webhook owner
+* *(frontend)* Enable disabled webhooks from the settings
+* *(frontend)* Add access loss cleanup query helpers
+* *(frontend)* Send cleanup choices when removing project shares
+* *(frontend)* Send cleanup choices when removing team access
+* *(frontend)* Show cleanup choices in the sharing dialogs
+* *(frontend)* Show cleanup choices in the team dialogs
+* *(frontend)* Confirm access loss before moving a project in its settings
+* *(frontend)* Confirm access loss before a sidebar drag
+* *(frontend)* Select every task matching a view in the task selection
+* *(frontend)* Select all matching tasks from the bulk edit bar
+* *(frontend)* Choose a bucket when bulk moving tasks to a project
+* *(frontend)* Open project settings from the header title
+* *(frontend)* Pin the create option in relation search (#4057)
+* *(i18n)* Add message for bulk update task limit error
+* *(license)* Verify offline license tokens
+* *(license)* Log instance ID at startup
+* *(lint)* Add golangci budget config and lint:budget target
+* *(list)* Select tasks and bulk edit them
+* *(log)* Log how each HTTP request was authenticated
+* *(mage)* Add check targets for API compatibility
+* *(mailer)* Add forcestarttls setting to require STARTTLS
+* *(mcp)* Mark loopback requests dispatched by tool calls
+* *(mcp)* Expose the current user as user_show
+* *(mcp)* Serve workflow skills over the MCP skills extension
+* *(mcp)* Strip read-only properties from nested input schemas
+* *(mcp)* List bulk and kanban tools directly
+* *(mcp)* Mention catalog, bulk and kanban tools in server instructions
+* *(mcp)* Match find_action resource and action names against areas and normalized names
+* *(mcp)* Hint at the do_action shape and likely action names
+* *(mcp)* List accepted arguments in invalid-argument errors
+* *(mcp)* Point direct calls of catalog actions to do_action
+* *(mcp)* Point find_action of a direct tool to the direct call
+* *(mcp)* Expose task reference upserts as a typed tool
+* *(migration)* Add a file provider that spools downloads to disk
+* *(migration)* Spool open bodies in SpooledFiles
+* *(migration)* Import Kaneo workspaces
+* *(migration)* Register the Kaneo import on API v2
+* *(migration)* Add Kaneo to the migration UI
+* *(migration)* Retry transient failures while reading JSON responses
+* *(migration)* Add task_references table
+* *(models)* Allow positioning subproject tasks in the parent project's views
+* *(models)* Sort subproject tasks by their position in the parent's view
+* *(models)* Look up a collection's tasks by uid through its own query
+* *(models)* Look up when a collection's tasks were last updated through its own query
+* *(models)* Add a set operation for a task's relations by uid
+* *(models)* Add a set operation for a task's labels by title
+* *(models)* Add TaskReference with URL normalization and reads
+* *(models)* Upsert task references keyed by normalized URL
+* *(models)* Delete task references
+* *(models)* Wire task references into the task lifecycle
+* *(models)* Transfer kept webhooks to the acting user
+* *(models)* Disable kept webhooks the acting user cannot manage
+* *(models)* Revoke link shares on access removal
+* *(models)* Disable webhooks on team sync access loss
+* *(models)* Clean up access lost by moving a project
+* *(models)* Ask before a move removes access
+* *(multiselect)* Let the results dropdown open above the input
+* *(projects)* Expose whether a project is shared as is_shared
+* *(projects)* Require identifiers to be unique only among accessible projects
+* *(routes)* Add http_url validation tag
+* *(settings)* Confirm API token rotation and copy the new secret
+* *(sharing)* Require min length for link share passwords (#4772)
+* *(table)* Select rows and bulk edit them
+* *(task-detail)* Replace reveal-on-click sidebar with always-visible property panel
+* *(task-detail)* Stack assignee avatars like the task list and spread them on hover
+* *(task-detail)* Make the sidebar sticky
+* *(task-detail)* Start the sidebar on the same line as the task header
+* *(task-detail)* Line up the mark-done button with the task title
+* *(tasks)* Add include_subprojects to the task collection (v1 + v2)
+* *(tasks)* Suggest recently updated project tasks in relation picker
+* *(tasks)* Find tasks by searching for their id (#4203)
+* *(tasks)* Add task selection composable
+* *(tasks)* Add bulk update task mutation
+* *(tasks)* Add bulk edit bar
+* *(tasks)* Edit labels from the bulk toolbar
+* *(tasks)* Select bulk update tasks by a view filter
+* *(tasks)* Land moved tasks in a chosen bucket of the target project
+* *(tokens)* Add a Veans permission preset (#4461)
+* *(user)* Restrict user search to external team members when enabled
+* *(veans)* Set or remove a task's parent with update --parent / --no-parent
+* *(veans)* Add --blocked-by-add / --blocked-by-remove to update
+* *(veans)* Add --fields to task output and drop nested descriptions
+* *(veans)* Accept a numeric task id via --id on show, update and claim
+* *(veans)* Add task attachment upload to the client and bot scopes
+* *(veans)* Add --attach to create and update
+* *(veans)* Print an embeddable url for each attachment
+* *(veans)* Add a command to set task references by URL
+* *(veans)* Request reference access and prompt agents to link PRs when allowed
+* *(webhooks)* Track the owner of each webhook
+* *(webhooks)* Deliver based on the owner's access
+* *(webhooks)* Skip disabled webhooks
+
+### Miscellaneous Tasks
+
+* *(ci)* Tidy comments in triage workflows
+* *(client)* Regenerate the frontend api client for include_subprojects
+* *(client)* Regenerate the frontend api client for subproject positions
+* *(devenv)* Cache workspace dependencies in factory snapshots
+* *(devenv)* Prebuild the API in factory setup
+* *(devenv)* Add api and frontend processes
+* *(frontend)* Regenerate API client for admin user settings
+* *(frontend)* Regenerate API client for project is_shared
+* *(frontend)* Regenerate API client for bucket list expand
+* *(frontend)* Regenerate API client for PATCH format param
+* *(frontend)* Regenerate API client for task references
+* *(frontend)* Regenerate the API client for the bulk task selector
+* *(frontend)* Regenerate the API client for bucket_id on a bulk move
+* *(i18n)* Update translations via Crowdin
+* *(lint)* Enforce package layering with depguard
+* *(lint)* Drop the testify exception for pkg/files
+* *(lint)* Require specific, explained nolint directives
+* *(lint)* Explain the nolint directives in the token cleanup test
+* *(renovate)* Disable major updates for yaegi
+* *(renovate)* Hold typescript below 7
+* *(renovate)* Regenerate the search index on emoji catalog updates
+* Fix mimeType variable name typo in getMimeType (#4236) ([71ee287](71ee287a7da7f388d3352b47c74e3b567876154c))
+* Add offline signing publickey ([094af82](094af82c3a014e6b991fcc914febe1b162178b2f))
+* Regenerate bindings for API token rotation ([ffaafa5](ffaafa595eab88c8d7b4101728f280e5c170d872))
+
+### Other
+
+* *(e2e)* Shard Playwright by test and use ten shards
+* *(e2e)* Run three Playwright workers per shard, each with its own API
+* *(e2e)* Run Playwright on the runner instead of in its container
+* *(mage)* Run plain go test instead of -p 1
+* *(mage)* Compile tests with the release build tags
+* *(mage)* Stop importing the API into the magefile
+* *(mage)* Run test:e2e with several workers, one API instance each
+* *(other)* Drop unlabel-on-push in favour of review-turn workflow
+* *(other)* [skip ci] Updated swagger docs
+* *(other)* Run mysql and mariadb test databases on tmpfs
+* *(other)* Update review turn labels when a review is submitted
+* *(other)* Build mage from go.mod tool and cache Go builds from a single job
+* *(other)* [skip ci] Updated yaegi symbols
+* *(other)* Make release binaries jobs wait for the mage artifact
+* *(other)* Gate pull requests on API compatibility
+* *(other)* Run the feature tests under the race detector
+* *(other)* Run API compatibility checks through mage
+* *(other)* Run the golangci budget ratchet on pull requests
+* *(other)* Run the API compatibility checks inside the ci workflow
+* *(other)* Run mutation testing weekly and notify the hook on failure
+* *(other)* Add frontend mutation job and notify from a combined job
+* *(other)* Run mutation groups as a matrix with measured timeouts
+* *(other)* Cap the desktop build step at 45 minutes
+* *(other)* Compare api checks against the merge commit's base
+* *(other)* Allow the e2e frontend origin explicitly in CORS
+
+### Performance
+
+* *(caldav)* Compute a task's PROPFIND ETag once
+* *(caldav)* Batch calendar access for the home set listing
+* *(editor)* Reuse the syntax highlighter
+* *(frontend)* Use embedded tasks when showing time entries
+* *(mcp)* Build the tool index once at server start
+* *(models)* Find each project's newest task without a correlated subquery
+* *(teams)* Load team members via the indexed team_id join
+* *(teams)* Sync external teams without loading each team
+* *(teams)* Index teams.external_id
+
+### Refactor
+
+* *(api)* Share the task list filters method across v2 inputs
+* *(auth)* Move the refresh origin guard into a route middleware
+* *(caldav)* Expose the Apple color format of a hex color
+* *(caldav)* Parse a VTODO into a ParsedTodo and adapt the caldav-go storage
+* *(caldav)* Add the CalDAV hrefs and drop the caldav-go storage's own copies
+* *(caldav)* Register the CalDAV routes in the caldav package, one route per in-house method
+* *(caldav)* Route PROPFIND to the in-house handlers
+* *(caldav)* Decide the dates a VTODO renders in one place
+* *(caldav)* Route REPORT to the in-house handlers
+* *(caldav)* Drop the caldav-go storage adapter
+* *(caldav)* Compute task ETags with utils.ETag
+* *(datepicker)* Extract the popup content into DatepickerPanel
+* *(emoji)* Share catalog loading with autocomplete
+* *(files)* Move test helpers out of the production file
+* *(filters)* Extend shared pickers for simple filters
+* *(filters)* Let a filter group override the inherited include-nulls setting
+* *(form-select)* Add a flat variant for the task sidebar selects
+* *(frontend)* Pass the view to the filter popup instead of its ids
+* *(frontend)* Pass the current view down to the project views
+* *(frontend)* Return the view default from useIncludeSubprojects
+* *(frontend)* Derive the include subprojects filter state in one place
+* *(frontend)* Let useTaskList own the include subprojects flag
+* *(frontend)* Store the gantt include subprojects param via buildStoredQuery
+* *(frontend)* Drop the unread include subprojects write when clearing filters
+* *(frontend)* Type the view form filter with a required include_subprojects
+* *(frontend)* Decouple general settings form from the current user
+* *(frontend)* Share the API token expiry picker
+* *(frontend)* Let a modal mount inside a host element
+* *(import)* Flatten project background creation
+* *(kanban)* Extract bucket task counting from checkBucketLimit
+* *(list)* Build the subtask tree in a helper
+* *(migration)* Let the download helper write to any writer
+* *(migration)* Use the shared remove-on-close type in the file import
+* *(migration)* Pass the request context to credential checks and heartbeat while they run
+* *(migration)* Share the credential-safe redirect policy
+* *(migration)* Add a shared per-job import budget
+* *(migration)* Share the per-user import storage quota
+* *(migration)* Decode Planka responses through the shared import budget
+* *(migration)* Use the shared import budget error for Planka
+* *(migration)* Extract Microsoft To Do task conversion
+* *(migration)* Remove superseded GET helpers
+* *(models)* Rename the saved filter position heal to ensureTaskPositionsForView (mechanical)
+* *(models)* Expose the default project view definitions
+* *(models)* Export IsErrInvalidFilter
+* *(models)* Resolve readable teams in one query
+* *(models)* Resolve lost access through the project access query
+* *(models)* Export the instance admin check
+* *(task-detail)* Extract the property row into TaskPropertyRow
+* *(task-detail)* Build the priority and progress selects on FormSelect
+* *(task-detail)* Move the sidebar control styles out of TaskPropertyRow
+* *(tasks)* Use project_ancestors to find subprojects
+* *(tasks)* Route single task updates through updateTasks
+* *(tasks)* Move limit comment off the swagger-visible field
+* *(tasks)* Extract bucket lookup and batch limit check from bulk create
+* *(tasks)* Share completion and undo between task details and lists
+* *(tasks)* Separate completion and undo from view feedback
+* *(user)* Load the current user with email in a single lookup
+* *(veans)* Split request sending from JSON encoding in client
+
+### Styling
+
+* Expand webhook scope test literals to repository format ([31500d8](31500d83c06d233d4bd809e4444a1b40d3f82c61))
+
+### Testing
+
+* *(api-tokens)* Cover route collection exclusions, read_all and PATCH scoping
+* *(api-tokens)* Cover bot ownership, search, issued event and backfill on create
+* *(caldav)* Add XML, PROPFIND body and integration helpers
+* *(caldav)* Test PROPFIND answers per resource kind and depth
+* *(caldav)* Test discovery and OPTIONS answers
+* *(caldav)* Test CalDAV and API token authentication
+* *(caldav)* Test access per permission path
+* *(caldav)* Test GET, HEAD, PUT and DELETE answers
+* *(caldav)* Test the status of unsupported methods
+* *(caldav)* Test the PROPPATCH body limits
+* *(caldav)* Test REPORT answers
+* *(caldav)* Test sync-collection and CTag changes
+* *(caldav)* Test client compatibility and task relations
+* *(caldav)* Drop the webtests CalDAV suite covered by caldavtests
+* *(caldav)* Test the OPTIONS Allow lists and the per-method access matrix
+* *(caldav)* Test the GET, HEAD, PUT and DELETE answers
+* *(caldav)* Test one calendar version everywhere and a moving ctag on pseudo calendars
+* *(caldav)* Test the in-house PROPFIND answers and that access is decided before the body is read
+* *(caldav)* Cover the trimmed filter grammar and its evaluation
+* *(caldav)* Pin that sync-collection answers members like multiget, deletions and pseudo calendar syncs
+* *(caldav)* Pin the in-house REPORT answers and that it decides access before reading the body
+* *(caldav)* Pin the REPORT body limits and that filter attributes take no namespace
+* *(caldav)* Test the colour PROPPATCH
+* *(caldav)* Test the 405 and Allow of every method no route answers
+* *(caldav)* Drop DTEND from the expected VTODO export
+* *(caldav)* Expect the full-hash task ETag format
+* *(config)* Cover the deprecated maxuserstorage key migration
+* *(e2e)* Adapt task detail specs to the property sidebar
+* *(e2e)* Check the bucket dropdown stacks above the remove assignee buttons
+* *(e2e)* Cover the read-only task detail view for link shares
+* *(e2e)* Cover the label and assignee shortcuts with values set
+* *(e2e)* Check typing in the emoji picker fires no task shortcuts
+* *(e2e)* Cover tabbing past assignee suggestions
+* *(e2e)* Keep the task modal open when the file picker is cancelled
+* *(e2e)* Close only the innermost popup on Escape in the task modal
+* *(e2e)* Keep the editor draft when Escape dismisses the slash menu
+* *(e2e)* Pick a team member with Enter without submitting the form
+* *(e2e)* Check the date picker buttons carry their property name
+* *(e2e)* Cover date and time reminders through the shared date picker
+* *(e2e)* Cover admin editing a user's general settings
+* *(e2e)* Reorder a subproject task between the parent's tasks
+* *(e2e)* Cover relation picker suggestions before typing
+* *(e2e)* Confirm a reminder in a short window
+* *(e2e)* Leave room for CI font metrics in short window reminder test
+* *(e2e)* Select the API per worker from a comma-separated API_URL
+* *(e2e)* Drop manual setupApiUrl calls now that the context fixture sets it
+* *(e2e)* Cover bulk edit in table and list views
+* *(e2e)* Match checkboxes by their visible labels
+* *(editor)* Expect plain paragraph for text with invalid list context
+* *(editor)* Destroy editors after each test
+* *(filters)* Cover simple mode and advanced flows
+* *(frontend)* Drop unused store and query setup from the filter popup test
+* *(frontend)* Add Stryker mutation testing for pure helpers
+* *(frontend)* Mutate quick-add, filter and date helpers instead of trivial ones
+* *(frontend)* Find primary button by class to avoid TS2590
+* *(frontend)* Cover opening tasks by project ref
+* *(frontend)* Find the draggable wrapper used by each view
+* *(frontend)* Cover selecting all matching tasks across pages
+* *(frontend)* Cover bulk moving into a chosen bucket
+* *(kanban)* Select draggables through the shared component factory
+* *(labels)* Deny inaccessible labels before looking up the task
+* *(mcp)* Cover reference ids and bulk assignees through MCP
+* *(migration)* Record Kaneo API fixtures
+* *(models)* Pass purged ancestor ids in the webhook scope test
+* *(notifications)* Cover project id resolution fallbacks
+* *(projects)* Cover link share reads, detach-to-root and archived updates
+* *(projects)* Wait for background settings to close
+* *(richtext)* Use database independent input for the permission order check
+* *(sharing)* Assert project timestamp bumps and share list pagination
+* *(sharing)* Require project admin to attach a team the user can read
+* *(task-detail)* Cover property rows, revealed sections and repeat summary
+* *(tasks)* Drop include subprojects test duplicating the table case
+* *(tasks)* Check write access on the target project when moving a task
+* *(tasks)* Wait for due date popup dismissal
+* *(tasks)* Cover the target bucket of a bulk move
+* *(teams)* Keep the admin bypass on self-removal from a foreign team
+* *(user)* Cover search restriction to external teams
+* *(veans)* Cover update --blocked-by-add / --blocked-by-remove end to end
+* *(webhooks)* Cover webhook create permissions
+* Cover include subprojects in api and frontend ([44dff8e](44dff8e9317c632b71a22bde2af97ccbe3dc9561))
+* Sync schema once per test process ([46378a0](46378a01393932af4358437db4af18b571cfbd4c))
+* Skip fixture reload when nothing was written ([489f408](489f408a9956e32ef76db89b9f23ab250e5cfc1d))
+* Count fixture-invalidating writes in a test-only hook ([00d95ad](00d95ad5898a93c955867f36f695759c5ce54b37))
+* Reload only modified fixture tables on Postgres ([f9a0c5d](f9a0c5df858d850e54e06d1db82718843b5af430))
+* Skip the per-load auto-increment reset on MySQL ([05d75ee](05d75eefeb0d738c132739e9c8c9c3e16f1dbf67))
+* Don't sit through real retry delays ([8cd08e1](8cd08e15c1ed32b467fc98ab2cb2a6b5949a6756))
+* Serialise packages on a shared test database with a database lock ([32f539d](32f539d451f4b255e8196b29418b39076345ac2b))
+* Add mage target for gremlins mutation testing ([bd8da3c](bd8da3ce9745cd7ab8b71bad5ed3e9e0a671d761))
+* Shard Go mutation testing into permission, task, auth and caldav groups ([fc63924](fc63924129c6d65ebb1c50884c9f78e5c82bb0f3))
+* Share a log capture helper in models tests ([e7097d7](e7097d7cdc0dba4d8f419baac4662ec87b942adf))
+
+## [2.8.0] - 2026-11-05
+
+### Bug Fixes
+
+* *(admin)* Use tw prefix so invite links table scrolls horizontally
+* *(admin)* Keep users table within its card
+* *(admin)* Keep projects table headers and dates on one line
+* *(api)* Reject JSON bodies containing NUL on /api/v1
+* *(api)* Reject JSON bodies containing NUL on /api/v2
+* *(audit)* Cap captured User-Agent at 512 bytes
+* *(audit)* Never overwrite an existing rotated log file
+* *(auth)* Add spacing between password reset success message and login button
+* *(auth)* Restore spacing between stacked OpenID login buttons
+* *(backgrounds)* Cap the page number for the featured unsplash collection
+* *(backgrounds)* Clear backgrounds that point at files used elsewhere
+* *(caldav)* Reject non-VTODO and unparsable resources with 403 instead of 500
+* *(caldav)* Apply calendar-query filters to tasks
+* *(caldav)* Invalidate sync tokens after permanent deletion
+* *(caldav)* Build iCalendar output linearly, cap reminders and titles
+* *(caldav)* Only parse calendar bodies for PUT after access checks
+* *(caldav)* Render a resource's content once per request
+* *(caldav)* Answer requested props and multiget hrefs once
+* *(caldav)* Answer rejected bodies on unreadable projects with 404
+* *(caldav)* Answer task validation errors with 403 instead of 500
+* *(cli)* Invalidate sessions when resetting a password directly
+* *(cli)* Discard events after a failed user deletion
+* *(colors)* Use colorblind-safe preset and random label colors
+* *(db)* Rank accent-insensitive matches as exact
+* *(db)* Use read committed transactions
+* *(desktop)* Skip AppImage protocol handler for paths with backslashes
+* *(devenv)* Drop golangci-lint override now that nixpkgs ships 2.15 on go 1.27
+* *(doctor)* Don't follow OIDC discovery redirects to other origins
+* *(doctor)* Escape control characters in report values
+* *(editor)* Copy rich text as markdown to the plain-text clipboard
+* *(editor)* Hide edit button on comments the user can't edit
+* *(editor)* Limit implied table cells per document
+* *(events)* Allow new handlers while draining
+* *(events)* Record link shares as doer on relation, attachment and comment events
+* *(export)* Only replace the export file pointer if it is unchanged
+* *(export)* Export related tasks as references
+* *(filters)* Treat search terms containing operator substrings as search
+* *(filters)* Omit filter expression from invalid filter HTTP error (#4306)
+* *(filters)* Measure filter nesting with the parser's own scanner
+* *(filters)* Limit business day offsets in date math
+* *(frontend)* Balance import service icons across rows
+* *(frontend)* Match go-datemath in the datemath evaluator
+* *(frontend)* Keep floating buttons above the bottom banners
+* *(frontend)* Render favorites project description as text
+* *(frontend)* Restore task cards to kanban boards
+* *(frontend)* Preserve distinct toasts with actions
+* *(frontend)* Show project trash details when opening a task
+* *(frontend)* Synchronize reusable password fields with their model
+* *(frontend)* Avoid a fragment directive on the week-start selector
+* *(frontend)* Keep the shared clock independent of component hooks
+* *(frontend)* Consume the OpenID state on every callback
+* *(frontend)* Clear the csv import error once the preview is updated
+* *(gantt)* Memoize derived child dates to avoid exponential traversal
+* *(images)* Stop accepting TIFF uploads
+* *(images)* Limit the side length of decoded images
+* *(kanban)* Auto-scroll the board while dragging a task to off-screen buckets
+* *(kanban)* Mark full buckets with an icon, not only red count
+* *(kanban)* Expand collapsed buckets while dragging a task over them
+* *(link-shares)* Hide creator emails in the share list
+* *(mail)* Only expose the mail queue once the mailer started and bound enqueueing
+* *(mcp)* Forward fields body argument on tools without projection
+* *(mcp)* Allocate field projection map only when a field matches
+* *(mcp)* Hint at listing all actions when find_action matches nothing
+* *(migration)* Don't reuse a stale OAuth code when migrating again
+* *(migration)* Explain blocked private planka hosts
+* *(migration)* Recreate webhooks table missing its core columns
+* *(migration)* Subscribe creators and assignees to their existing tasks
+* *(migration)* Check filters.json item limit before decoding saved filters
+* *(migration)* Skip null positions and task buckets on import
+* *(migration)* Clean up stored import blobs when the import panics
+* *(migration)* Count views and per-view task positions in import item limit
+* *(migration)* Cap views per project on import
+* *(migration)* Mask credentials in urls of failed migration errors
+* *(migration)* Import repeated planka lists and cards only once
+* *(migration)* Cap planka names copied into every task and comment
+* *(migration)* Reject repeated csv column mappings, cap labels per row
+* *(notifications)* Add type icons and restyle toasts like in-app messages
+* *(notifications)* Space toasts out and span them across mobile screens
+* *(notifications)* Keep error toasts visible for 10 seconds
+* *(notifications)* Keep toasts above the bottom banners
+* *(notifications)* Anchor toasts to the start side in RTL
+* *(projects)* Reject moves that would create too many ancestor links
+* *(projects)* Describe move size limit accurately
+* *(projects)* Strip project card description HTML in linear time
+* *(projects)* Reserve identifiers and repair trashed orphans
+* *(projects)* Preserve trashed data during user cleanup
+* *(projects)* Defer background deletion until purge commits
+* *(projects)* Share background removal across API versions
+* *(projects)* Archive duplicates after copying attachments
+* *(projects)* Never take the background from a project create request
+* *(projects)* Only respread positions of projects the user can write
+* *(quick-actions)* Create the task instead of opening a lone search result
+* *(reminders)* Skip disabled subscribers
+* *(reminders)* Only remind subscribers
+* *(reminders)* Limit overdue task events to the recipient's projects
+* *(richtext)* Don't resolve mentions of other users' bots
+* *(richtext)* Bound the cells tables expand to during conversion
+* *(richtext)* Render markdown tables with minimal cell padding
+* *(richtext)* Flatten quotes and lists nested deeper than ten levels
+* *(routes)* Log the path of served frontend assets
+* *(routes)* Only bind JSON, form and multipart request bodies
+* *(security)* Disable MPTCP on listen sockets via GODEBUG
+* *(sentry)* Drop vue dom errors on machine-translated pages
+* *(settings)* Highlight import nav item on CSV import page
+* *(shortcuts)* Respect Latin keyboard layouts
+* *(shortcuts)* Ignore keydown events that are not KeyboardEvents
+* *(subscriptions)* Subscribe creators and assignees regardless of project subscriptions
+* *(tasks)* Mark overdue dates with an icon, not only red text
+* *(tasks)* Drop the dash before due dates in task rows
+* *(tasks)* Only return positions of the task's own project views
+* *(tasks)* Expand shared subtasks only once in the project list
+* *(tasks)* Cap the number of tasks visited by the relation cycle check
+* *(tasks)* Only create import relations between tasks of the imported batch
+* *(tasks)* Recheck write permission when a task moved between check and locked update
+* *(tasks)* Preserve project trash details in task errors
+* *(tasks)* Recheck write permission under the row lock before deleting a task
+* *(tasks)* Recheck write permission and view fit under the row lock for bucket and position moves
+* *(tasks)* Recheck child writes and relation endpoints under row locks
+* *(tasks)* Lock views before tasks and recheck restores
+* *(tasks)* Keep the deleting user's data out of the task deleted event
+* *(teams)* Only sync external team memberships of the current issuer
+* *(time-tracking)* Match task detail section header to related tasks
+* *(time-tracking)* Stop running timer at a backdated new timer's start
+* *(time-tracking)* End completed entries spanning a backdated timer's start
+* *(time-tracking)* Show running timer comment below its status
+* *(time-tracking)* Ignore client-supplied id when creating a time entry
+* *(time-tracking)* Remove private entries when deleting their author
+* *(time-tracking)* Enforce project trash container permissions
+* *(upcoming)* Highlight datemath ranges in the date picker calendar
+* *(user)* Reset failed attempt counter after account lockout
+* *(user)* Match exact username search literally on PostgreSQL
+* *(user)* Bind email confirmation to the token and pending address it was issued for
+* *(user)* Deliver password reset emails to locked accounts
+* *(user)* Verify the authenticated account's password on password change
+* *(user)* Count wrong passwords on password change toward account lockout
+* *(user)* Verify the authenticated account's password on email change
+* *(user)* Build the TOTP replay key from the normalized passcode
+* *(user)* Only take username, name and language when creating a bot
+* *(webhooks)* Route project trash events through ancestors
+* Separate time tracking comment label from action ([fbbd0a1](fbbd0a17199fbf9d13dffb5141c1501e0c789d7a))
+
+### Dependencies
+
+* *(deps)* Update postgres:18 docker digest to edb0c08
+* *(deps)* Update module github.com/labstack/echo/v4 to v4.16.1 [security]
+* *(deps)* Update module github.com/labstack/echo/v5 to v5.4.1 [security]
+* *(deps)* Update dependency vite to v8.3.3 [security] (#4209)
+* *(deps)* Update dependency markdown-it to v15.0.3 [security] (#4211)
+* *(deps)* Update dependency electron to v43.8.1 [security] (#4232)
+* *(deps)* Update dependency dompurify to v3.4.17 [security] (#4233)
+* *(deps)* Update dependency serialize-javascript to v7.1.3 [security] (#4240)
+* *(deps)* Update dependency fast-uri@3 to v4.2.3 [security] (#4241)
+* *(deps)* Update dependency undici@7 to v8.12.2 [security] (#4243)
+* *(deps)* Update module github.com/go-chi/chi/v5 to v5.4.0 [security] (#4244)
+* *(deps)* Update dependency postcss to v8.5.31 (#4251)
+* *(deps)* Update dependency happy-dom to v21 [security] (#4247)
+* *(deps)* Update dependency undici@6 to v8.12.2 [security] (#4242)
+* *(deps)* Bump body-parser from 2.3.0 to 2.4.0 in /desktop
+* *(deps)* Update huma to v2.40.0
+* *(deps)* Update module golang.org/x/net to v0.62.0 [security]
+* *(deps)* Update module github.com/go-jose/go-jose/v4 to v4.1.6 [security]
+* *(deps)* Bump vue-i18n from 11.4.10 to 11.4.14 in /frontend
+* *(deps)* Update module github.com/labstack/echo/v4 to v4.16.3 [security]
+* *(deps)* Pin dependencies
+* *(deps)* Update dependency minimatch to v11 [security]
+* *(deps)* Update dev-dependencies
+* *(deps)* Retain TypeScript 6 for frontend tooling
+* *(deps)* Update pnpm to v12
+* *(deps)* Update aws-sdk-go
+* *(deps)* Update dependency @babel/core to v8.0.10
+* *(deps)* Bump follow-redirects from 1.16.1 to 1.16.2 in /frontend
+* *(deps)* Update dependency ip-address to v10.7.5
+* *(deps)* Update postgres:18 docker digest to 3a42645
+* *(deps)* Update dependency postcss to v8.5.32
+* *(deps)* Override @intlify/shared to patched version
+* *(deps-dev)* Bump vite from 8.3.0 to 8.3.3 in /frontend
+
+### Documentation
+
+* *(ai)* Add crowdin translate skill
+* *(config)* Clarify mailer forcessl and opportunistic starttls
+* *(config)* Mark openid emailfallback and usernamefallback as deprecated
+* *(quick-add-magic)* List spelled out relative dates in help
+* Document unaccent for accent-insensitive search ([c238056](c2380569b0068fc6ce2ecf4dca2911037f78b509))
+* Add security policy with threat model and known non-issues ([fb3a41a](fb3a41a5742bce49ced44fb1cf6c010cdf9b0597))
+
+### Features
+
+* *(api)* Return the user object instead of user_id on time entries
+* *(api)* Return all legal links from /info
+* *(api)* Include bot owner on bot user endpoints and created_by
+* *(api)* Support structured domain error details
+* *(api)* Expose project trash and subtree counts
+* *(api)* Add reauthenticated OIDC identity management endpoints
+* *(attachments)* Show checkerboard behind transparent images in lightbox (#4292)
+* *(auth)* Sync teams from oidc groups claim (#4311)
+* *(auth)* Log a deprecation warning on openid fallback matches
+* *(auth)* Warn once per provider about enabled fallback options
+* *(auth)* Persist linked OIDC identities and authenticate local accounts
+* *(auth)* Preview verified OIDC accounts and reject unavailable identities
+* *(config)* Add keyed legal links and deprecate imprinturl/privacyurl
+* *(db)* Detect unaccent extension on postgres
+* *(db)* Make ILIKE accent-insensitive when unaccent is available
+* *(frontend)* Add balancedRows helper to split items into even rows
+* *(frontend)* Mark task done and go back with Shift+T
+* *(frontend)* Add datemath evaluator
+* *(frontend)* Render configurable legal links
+* *(frontend)* Show bot owner in bot badge tooltip
+* *(frontend)* Open task glance tooltip instantly right after another one closed
+* *(frontend)* Log and edit private time entries
+* *(frontend)* Support read-only task rows
+* *(frontend)* Add task trash queries and cache invalidation
+* *(frontend)* Show trashed time entries read-only
+* *(frontend)* Add the task trash page
+* *(frontend)* Offer undo after deleting a task
+* *(frontend)* Show task trash restore notices
+* *(frontend)* Handle project count queries independently
+* *(frontend)* Add project trash queries and cache updates
+* *(frontend)* Add the project trash page
+* *(frontend)* Preview project deletion and offer undo
+* *(frontend)* Offer permitted trashed parent restoration
+* *(frontend)* Gate permanent deletion with server permissions
+* *(frontend)* Restore focus after removing trash rows and notices
+* *(frontend)* Pause action toast expiry on hover and focus
+* *(frontend)* Transfer focus to delete navigation toasts
+* *(frontend)* Confirm emptying other users trash
+* *(frontend)* Add strings for linked accounts and identity errors
+* *(frontend)* Add query module for linked identities
+* *(frontend)* Support OIDC linking redirects with account selection
+* *(frontend)* Add linked account settings and verified callback confirmation
+* *(migration)* Add a helper to mask credentials in error urls
+* *(migration)* Index the columns that reference stored files
+* *(models)* Add errors for linking user identities
+* *(projects)* Add trash metadata and access filtering
+* *(projects)* Trash and restore project trees
+* *(projects)* Expose blocked restore root details
+* *(projects)* Suspend link shares while projects are trashed
+* *(projects)* Skip trashed projects in reminder jobs
+* *(projects)* Exclude trashed projects from instance counts
+* *(projects)* Audit and announce permanent project deletion
+* *(projects)* Count trash and preserve other users deletions
+* *(pwa)* Register a share target for creating tasks
+* *(quick-add-magic)* Parse spelled out relative dates like "in two weeks"
+* *(table)* Add quick-add task input below the table view
+* *(tasks)* Allow disabling AddTask autofocus
+* *(tasks)* Prefill quick add from home query params
+* *(tasks)* Record who moves tasks to trash
+* *(tasks)* Add task trash lifecycle and permissions
+* *(tasks)* Audit and announce task trash events
+* *(time-tracking)* Show who tracked each time entry
+* *(time-tracking)* Hint when starting a timer backdates the running one
+* *(time-tracking)* Hint when a backdated timer ends completed entries
+* *(time-tracking)* Show and stop running timer on its task
+* *(time-tracking)* Preserve time logged against trashed tasks
+* *(time-tracking)* Support entries without a container
+* *(user)* Attach bot owner to bot users in central loaders
+* *(user)* Lock account after 10 failed password attempts
+* *(user)* Notify users when an OIDC identity is linked
+* *(utils)* Add CheckJSONForNUL to detect \u0000 escapes in JSON
+* *(veans)* Add cancellable ReadLineContext to the prompter
+* *(veans)* Accept a pasted OAuth redirect URL alongside the loopback callback
+* *(webhooks)* Allow selecting all events or a whole event group
+* Add basic auth config for health endpoints ([f77a1f9](f77a1f9ea0eea523f8a99a4f63f0bd95c57edda2))
+
+### Miscellaneous Tasks
+
+* *(client)* Regenerate frontend client for time entry create docs
+* *(dev)* Run paseo worktree setup inside devenv
+* *(devenv)* Update nixpkgs for pnpm 12.9
+* *(errors)* Use error codes not taken by other pending changes
+* *(frontend)* Regenerate API client for bot_owner
+* *(frontend)* Regenerate API client for health endpoint docs
+* *(frontend)* Regenerate API client for dropped TIFF support
+* *(frontend)* Generate container-free time entry client
+* *(frontend)* Regenerate the identity preview API client
+* *(i18n)* Update translations via Crowdin
+* *(plugins)* Regenerate the yaegi symbols for the identity endpoints
+* Generate task trash client and plugin symbols ([75721bb](75721bb82e8ae8c0c2f8da7b61ae9d54eae6f1c9))
+* Generate project trash client and plugin symbols ([d72e623](d72e623b7492226a789886f35cb0a346094a2bd9))
+* Mark generated frontend client as linguist-generated ([87e19fb](87e19fbbfd00ce2171bfb40d8f6f951b72360e8a))
+
+### Other
+
+* *(crowdin)* Allow triggering the sync manually
+* *(other)* Enable unaccent on the postgres test job
+* *(other)* [skip ci] Updated yaegi symbols
+* *(other)* [skip ci] Updated swagger docs
+
+### Performance
+
+* *(filters)* Look up matching tasks by id set when pruning filter kanban views
+* *(migration)* Check the imported task hierarchy for cycles once instead of per relation
+* *(projects)* Insert rebuilt project ancestors in batches
+* *(tasks)* Index task relations by other task and kind
+
+### Refactor
+
+* *(filters)* Drop hand-rolled filter depth counter
+* *(frontend)* Stack bottom banners in one container
+* *(frontend)* Share deleted-item attribution labels
+* *(frontend)* Share the view switch wrapper
+* *(frontend)* Handle project trash errors per query
+* *(frontend)* Share task and project trash notices
+* *(frontend)* Share trash list actions and state
+* *(frontend)* Resolve the default view before delete navigation
+* *(frontend)* Share loaded-user guards for admin and TOTP settings
+* *(frontend)* Share password and TOTP confirmation fields
+* *(openid)* Extract issuer to provider lookup from the admin user view
+* *(projects)* Centralize trashed project authorization
+* *(projects)* Return a dedicated trash list type
+* *(projects)* Build trash queries with the query builder
+* *(quick-add-magic)* Share number word parsing with repeat parser
+* *(routes)* Extract config-driven basic auth from metrics
+* *(tasks)* Extract hierarchy edge helper for the import cycle check
+* *(tasks)* Extract task view placement
+* *(tasks)* Extract locked write-permission recheck into lockTaskForWrite
+* *(time-tracking)* Extract elapsed timer into useElapsed
+* *(trash)* Share the retention setting
+* *(user)* Extract account lockout from TOTP failure handling
+* *(user)* Share password and TOTP reauthentication
+* *(utils)* Share rune-safe string truncation
+
+### Styling
+
+* *(frontend)* Give the bottom banners the toast shadow
+* *(projects)* Simplify and format project trash code
+* *(tasks)* Format literals and trim comments
+
+### Testing
+
+* *(api)* Cover NUL rejection in comment bodies on v1 and v2
+* *(e2e)* Cover searching a filtered list view for a term containing "in"
+* *(e2e)* Cover linked identity login, retries and duplicate rejection
+* *(frontend)* Cover task trash and kanban undo
+* *(frontend)* Cover the OpenID callback login flow
+* *(kanban)* Wait for the task card to be actionable before dragging it off screen
+* *(openid)* Pin callback login behaviour with a signing mock IdP
+* *(openid)* Count code exchanges in the mock IdP
+* *(projects)* Cover purge retention and stored invariants
+* *(projects)* Share trash admin and webhook test setup
+* *(table)* Cover creating tasks from the table view
+* *(tasks)* Grant write access where tests move tasks out of unwritable projects
+* *(tasks)* Cover race move to writable project and bulk update race
+* *(user)* Assert lockout event and notification
+* Pin error values for filter nesting and relation hierarchy limits ([294aad0](294aad055f407ddcd4913d94cb43e6253d5af904))
+
+## [2.7.1] - 2026-10-20
+
+### Bug Fixes
+
+* *(api)* Treat page=0 as the first page on v1 list endpoints
+* *(api-tokens)* Name non-CRUD permission keys by action across v1 and v2
+* *(attachments)* Decode previews from the stream instead of buffering the file
+* *(attachments)* Bound concurrent preview generation by decoded pixels
+* *(attachments)* Generate a preview once for concurrent requests
+* *(attachments)* Never upscale image previews
+* *(attachments)* Skip previews of very large files
+* *(attachments)* Bound how much of a file is read for the image header
+* *(attachments)* Keep previews in the file storage instead of keyvalue
+* *(attachments)* Only serve stored previews as jpeg or png
+* *(attachments)* Drop a preview stored after its file was deleted
+* *(attachments)* Reject v1 preview requests that cannot return a preview
+* *(attachments)* Dispatch events after uploading attachments
+* *(auth)* Drop stored tokens when the api server changes
+* *(auth)* Read email link tokens from the url fragment
+* *(auth)* Refuse email-unconfirmed accounts on every credential path
+* *(auth)* Reject user JWTs whose session was revoked on the HTTP path
+* *(auth)* Reject bot credentials while the bot's owner can't authenticate
+* *(auth)* Sync OIDC and LDAP avatars after the login commits
+* *(avatar)* Round requested size up to a fixed allowlist
+* *(avatar)* Bound decode memory
+* *(avatar)* Scale synced avatars while cropping them
+* *(avatar)* Delete the old avatar only after the new one is saved
+* *(avatar)* Answer 400 for uploads the decoder rejects
+* *(avatar)* Sync LDAP and OIDC avatars through one decode
+* *(avatar)* Decode avatars before opening a database session
+* *(avatar)* Remove a replaced avatar's blob only after commit
+* *(avatar)* Keep the shared default avatar when replacing it
+* *(avatar)* Flush avatar caches only after the replacement commits
+* *(avatar)* Cancel an avatar decode when the client goes away
+* *(background)* Bound decode memory
+* *(background)* Answer 400 for any image the decoder rejects
+* *(background)* Name the right mime type when rejecting an image
+* *(background)* Decode backgrounds before opening the write session
+* *(build)* Pin xgo module version and docker image digest
+* *(caldav)* Bound PROPPATCH response size
+* *(caldav)* Redact credential headers and truncate body in debug logs
+* *(caldav)* Merge multiple CATEGORIES properties into labels (#4183)
+* *(caldav)* Cap and dedupe RELATED-TO placeholders per VTODO
+* *(client)* Turn non-JSON error bodies into problem bodies
+* *(client)* Throw failed responses as ApiError
+* *(config)* Re-anchor database, log and plugin paths to the final rootpath
+* *(datepicker)* Skip time step buttons when tabbing
+* *(db)* Percent-encode postgres credentials in the connection URL
+* *(desktop)* Restrict remote images to https in the CSP
+* *(dump)* Log only env variable names on restore, not their values
+* *(dump)* Create the dump archive 0600 and refuse existing paths
+* *(editor)* Keep restored comment draft in edit mode
+* *(editor)* Allowlist table cell background colors
+* *(export)* Only detach expired exports in cleanup cron
+* *(export)* Remove replaced and failed export archives
+* *(files)* Write local files through a temporary file
+* *(files)* Remove the previews of a file with it
+* *(files)* Open s3 files without requiring a content length
+* *(files)* Store local blobs 0600 in 0700 directories
+* *(files)* Drop the file row when storing its content fails
+* *(filters)* Hint at && and || when a filter value contains and/or
+* *(filters)* Populate task cache in filter view cron
+* *(frontend)* Show 'just now' for timestamps within the last minute
+* *(frontend)* Cache created tasks with their view position
+* *(frontend)* Close project settings dialogs opened without history
+* *(frontend)* Apply the history fallback to the remaining route dialogs
+* *(frontend)* Stop color picker from echoing model changes as updates
+* *(frontend)* Handle Escape on keydown in Quick Actions (#4129)
+* *(frontend)* Hide PWA banners until the user is logged in (#3964)
+* *(frontend)* Validate oidc logout url scheme
+* *(frontend)* Keep dropdown menus within the viewport
+* *(frontend)* Keep dropdown menus clear of the fixed navbar
+* *(frontend)* Send the oauth callback state with the migration request
+* *(gantt)* Always draw bars at least one day wide (#4116)
+* *(kanban)* Show no cover when the cover image fails to load
+* *(kanban)* Allow auto-scrolling between buckets while dragging on mobile
+* *(kanban)* Only request a cover preview for image attachments
+* *(kanban)* Load cover images only when the card is visible
+* *(kanban)* Drop cover fetches that resolve after the card moved on
+* *(kanban)* Retry a cover once when the server is busy
+* *(kanban)* Cap manual buckets at 100 per view
+* *(kanban)* Reject bucket actions through another view's url
+* *(kanban)* Only move tasks into buckets of their own project's view
+* *(kanban)* Never dispatch the task object bound from a bucket move body
+* *(ldap)* Match legacy group members against the ldap username
+* *(ldap)* Keep the login when storing the synced avatar fails
+* *(migration)* Skip indexes on mysql text columns instead of aborting
+* *(migration)* Decode utf-16 and drop nul bytes in csv imports
+* *(migration)* Escape checklist titles in trello and wekan imports
+* *(migration)* Escape trello link attachment url and name
+* *(migration)* Escape planka names in generated markdown
+* *(migration)* Dispatch events after importing saved filters
+* *(migration)* Cap the entry count of vikunja export archives
+* *(migration)* Cap the number of items one import may create
+* *(migration)* Reject wekan boards with duplicate ids or too many items
+* *(migration)* Cap trello and todoist downloads at files.maxsize
+* *(migration)* Bound todoist and microsoft todo api responses and item counts
+* *(migration)* Bind oauth migration callbacks to the user who requested the auth url
+* *(migration)* Rename stored API token permission keys
+* *(migration)* Count vikunja export items before decoding data.json
+* *(models)* Return 404 for missing api tokens on delete (#3944) (#4119)
+* *(notifications)* Escape user input in conversational email header
+* *(oidc)* Bound avatar decode memory
+* *(openid)* Reject non-http(s) end_session_endpoint
+* *(openid)* Copy oauth2 config before setting per-request redirect URL
+* *(packaging)* Persist a service secret on package install
+* *(project)* Strip styles and form elements from project descriptions
+* *(quick-actions)* Update the search query during IME composition
+* *(quick-add)* Apply default due time to dates without a time
+* *(quick-add-magic)* Do not parse date ranges as due date
+* *(reactions)* Never return a null user in a reaction list
+* *(reactions)* Remove reactions whose user does not exist
+* *(reminders)* Exclude bot users from task reminder recipients
+* *(reminders)* Skip overdue webhook events when no webhook subscribes to them
+* *(reminders)* Keep dispatching overdue events to plugin listeners
+* *(routes)* Log route template instead of raw request URI
+* *(routes)* Reject form-encoded bodies outside the OAuth token endpoint
+* *(saved-filters)* Search titles case-insensitively on postgres
+* *(sentry)* Handle cyclic objects when redacting events
+* *(sentry)* Only report resource load failures from our own origin
+* *(systemd)* Set UMask=0077 in vikunja.service
+* *(tasks)* Strip the leading # from hex_color before saving an update
+* *(tasks)* Don't clear assignees on bulk updates that don't name them
+* *(tasks)* Don't clear reminders on bulk updates that don't name them
+* *(tasks)* Don't change favorites on bulk updates that don't name them
+* *(tasks)* Reject bulk updates without fields
+* *(tasks)* Clamp day when advancing a monthly repeating task by one month (#4107)
+* *(tasks)* Dedup task ids in bulk update
+* *(teams)* Ignore client-set external_id on team create and update
+* *(teams)* Require membership for team self-removal
+* *(time-tracking)* Start timer at chosen start time
+* *(totp)* Require a current passcode to disable totp
+* *(totp)* Require the current password to enroll and enable totp
+* *(unsplash)* Close pingback response body
+* *(user)* Set default reminder settings on bot users and guard reminder parser (#4007)
+* *(user)* Only reassign owned projects on account deletion
+* *(user)* Remove export and avatar files on account deletion
+* *(user)* Put account tokens in the email link fragment
+* *(user)* Throttle password re-checks per user on sensitive account actions
+* *(user)* Enforce the email confirmation cooldown on redis
+* *(veans)* Never downgrade server discovery to http
+* *(veans)* Gate repo-configured server before sending credentials
+* *(veans)* Fence remote project metadata in the agent prompt
+* *(veans)* Keep init writes inside the repo root
+* *(veans)* Request renamed bucket permission keys for bot tokens
+* *(views)* Reject bucket configurations without a filter
+* *(views)* Cap filter bucket configurations at 50
+* *(webhooks)* Route task events by the stored task and load payloads as the webhook creator
+* *(webhooks)* Require project write access to list webhook targets
+* *(webhooks)* Derive user- vs project-level webhooks from the route, never the body
+* Use vite default build target ([0437395](04373954353c22b78f552044ad551e1407a92f24))
+* Reject hex_color values that are not hex colors ([9125e1a](9125e1a93a282e53819c30884c6bef8f9a6be5c4))
+
+### Dependencies
+
+* *(deps)* Update module go.opentelemetry.io/otel to v1.42.0 [security]
+* *(deps)* Bump brace-expansion from 5.0.9 to 5.0.12 in /frontend
+* *(deps)* Update docker/dockerfile:1 docker digest to 4edf897
+* *(deps)* Update module golang.org/x/net to v0.60.0 [security]
+* *(deps)* Bump joi from 18.2.3 to 18.2.9 in /frontend
+* *(deps)* Update postgres:18 docker digest to 74935e7
+* *(deps)* Update axllent/mailpit docker tag to v1.31.5
+* *(deps)* Update dependency @babel/core to v8.0.7
+* *(deps)* Update dependency basic-ftp to v6.2.3
+* *(deps)* Update dependency ip-address to v10.7.3
+* *(deps)* Bump shell-quote from 1.10.0 to 1.12.0 in /frontend
+* *(deps)* Bump proxy-addr from 2.0.7 to 2.0.8 in /desktop
+* *(deps)* Bump js-yaml from 3.15.1 to 3.15.2 in /frontend
+* *(deps)* Bump qs from 6.15.3 to 6.16.0 in /desktop
+* *(deps)* Update module github.com/modelcontextprotocol/go-sdk to v1.8.0
+* *(deps)* Update dependency launch-editor to v2.14.2
+* *(deps)* Update dependency ip-address to v10.7.4
+* *(deps)* Update dependency go to v1.27.2
+* *(deps)* Update axllent/mailpit docker tag to v1.31.6
+* *(deps)* Lock file maintenance
+* *(deps)* Update ghcr.io/techknowlogick/xgo:go-1.27.x docker digest to 783cf55
+* *(deps)* Update ghcr.io/techknowlogick/xgo:go-1.27.x docker digest to 7d5cab9
+* *(deps)* Update go to 1.27.3 in mise
+
+### Documentation
+
+* *(agents)* Document supported database versions
+* *(api)* Document decode failures on avatar and background uploads
+* *(config)* Clarify CRITICAL and NOTICE log level aliases
+* *(config)* Document group sync filter placeholders
+* *(config)* Document the ldap id attribute
+* *(filters)* Describe the filter grammar in filter parameter docs
+* *(veans)* Document the server trust gate
+* Docs(agents): point migration skill at minimum database versions [skip ci] ([fe4d602](fe4d602b372eeb737a3b598ac8f8fb66d5bcae8e))
+
+### Features
+
+* *(api)* Return per-view positions from task create
+* *(attachments)* Encode opaque previews as jpeg
+* *(attachments)* Add a repair command for the previews older versions left in keyvalue
+* *(attachments)* Fail a v2 preview request that cannot produce a preview
+* *(attachments)* Serve v2 previews from their own route
+* *(attachments)* Always return the original from the v2 download route
+- **BREAKING**: the v2 attachment download route ignores preview_size. Request previews from GET /tasks/{task}/attachments/{attachment}/preview?size= instead.
+* *(auth)* Sync provider avatars in the background after login
+* *(avatar)* Store every avatar as a centered square
+- **BREAKING**: store every avatar as a centered square
+* *(ci)* Add agentscan to check new PRs for automation signals
+* *(datepicker)* Advance to minutes after typing the hour
+* *(files)* Open a stored file together with its size
+* *(files)* Store previews of a file in the file storage
+* *(frontend)* Move editor toolbar buttons that don't fit into a More menu
+* *(frontend)* Add project settings dropdown to project cards
+* *(keyvalue)* Add atomic IncrByWithTTL for windowed counters
+* *(ldap)* Query only the user's groups during group sync
+* *(ldap)* Match users and groups by an immutable directory id
+* *(log)* Add SafeHeaders to mask credential headers in logs
+* *(mcp)* Let read tools return only requested fields
+* *(mcp)* Add filter_syntax tool and resource
+* *(mcp)* Point filter params, errors and instructions at filter_syntax
+* *(models)* Migrate external team ids to a new identifier
+* *(time-tracking)* Add formatTimeRange helper
+* *(time-tracking)* Show date in time entry list
+* *(veans)* Store frontend url in .veans.yml
+* *(veans)* Include web ui url in task output
+* *(veans)* Teach agents to reference tasks as pill links
+* *(veans)* Backfill frontend_url in existing .veans.yml
+* *(veans)* Add trust store and gate for server origins
+* *(veans)* Trust the server typed during init
+
+### Miscellaneous Tasks
+
+* *(ci)* Bump golangci-lint to v2.14.0
+* *(frontend)* Regenerate API client for bulk task fields doc
+* *(frontend)* Regenerate API client for filter docs
+* *(frontend)* Regenerate api client
+* *(i18n)* Update translations via Crowdin
+* Better wording ([e5a9631](e5a9631be1428bc12af8eb6674fa2b1c32c2c10f))
+
+### Other
+
+* *(lint)* Forbid logging raw http headers and env variables
+* *(other)* [skip ci] Updated swagger docs
+* *(other)* Sign release docker images with cosign
+* *(other)* Attest build provenance for release docker images
+* *(other)* [skip ci] Updated yaegi symbols
+
+### Performance
+
+* *(attachments)* Stream stored previews instead of buffering them
+* *(attachments)* Generate every preview size from one decode
+* *(keyvalue)* Unlink keys per scan page when deleting a prefix
+
+### Refactor
+
+* *(attachments)* Thread a context into preview generation (mechanical)
+* *(attachments)* Split preview rendering from the cache lookup
+* *(attachments)* Return why a preview could not be generated
+* *(attachments)* Cut comment noise
+* *(attachments)* Answer a download with either a preview or the original
+* *(attachments)* Test previews against the real file storage
+* *(attachments)* Split attachment downloads from previews
+* *(attachments)* Request previews from the preview route
+* *(files)* Move the preview sizes to the files package (mechanical)
+* *(files)* Parse preview sizes from the stored size list
+* *(files)* Export the stored preview size list
+* *(imageutils)* Move pixel-weighted decode semaphore
+* *(imageutils)* Drop ValidateReader
+* *(imageutils)* Queue decodes on the caller's context
+* *(imageutils)* Answer every busy decode with code 4037
+- **BREAKING**: answer every busy decode with code 4037
+* *(ldap)* Use go-ldap filter escaping for the user filter
+* *(migration)* Read csv imports through one helper
+* *(user)* Use keyvalue.GetInt64 for failed login and TOTP counters
+
+### Testing
+
+* *(attachments)* Pin image preview and fallback to the original
+* *(attachments)* Fold the large-image test into the generator table
+* *(e2e)* Cover closing directly opened project settings dialogs
+* *(e2e)* Cover keyboard navigation of the editor toolbar overflow menu
+* *(export)* Don't assume sequential file ids in the failed export test
+* *(log)* Cover log level aliases
+* *(mcp)* Drop session ID handling from stateless MCP test client
+* *(models)* Fit invalid reminder time in column
+* *(user)* Assert deleting a user removes their reactions
+
+## [2.7.0] - 2026-10-02
+
+### Bug Fixes
+
+* *(a11y)* Open task datepickers when activating date fields
+* *(a11y)* Focus the first date shortcut with a visible ring
+* *(a11y)* Support keyboard navigation and confirmation in date shortcuts
+* *(a11y)* Keep loading buttons focusable instead of natively disabling them
+* *(account)* Preserve public mutation option types
+* *(admin)* Show project owner with user component
+* *(admin)* Rank exact and prefix user matches before the page cap
+* *(admin)* Rank exact and prefix team matches before the page cap
+* *(admin)* Match admin user search case-insensitively
+* *(api)* Do not transform an already serialized payload on a retried request
+* *(api)* Respect service.maxitemsperpage in v2 list endpoints
+* *(api)* Describe public feature names as strings
+* *(api-tokens)* Order token list by id before paging
+* *(api/v2)* Bound the body read on upload routes instead of huma's 5s default
+* *(assignees)* Include public team members in project user search
+* *(auth)* Keep the request error as cause when refreshing user info fails
+* *(auth)* Show request password reset error when the request has no response
+* *(auth)* Show password reset error when the request has no response
+* *(auth)* Link OIDC users by email when username fallback misses (#4012)
+* *(auth)* Add an iat claim to issued JWTs
+* *(auth)* Compute token expiry against server time
+* *(auth)* Drop the v1 refresh fallback
+* *(auth)* Drop the stale token once its refresh is rejected
+* *(auth)* Skip the refresh retry when no refresh cookie was sent
+* *(auth)* Type login registration and link share credentials
+* *(auth)* Narrow refresh error causes before reading status
+* *(auth)* Reject missing OpenID providers before callback
+* *(auth)* Keep recoverable sessions after a failed refresh
+* *(auth)* Send the refresh cookie with SameSite=Lax
+* *(avatar)* Read FileReader result directly
+* *(bots)* Allow owners to manage disabled bots
+* *(bots)* 404 unowned bots, require status on PUT, audit owner status changes
+* *(bots)* Order the bot list by id so pages are stable
+* *(bots)* Lock the bot list while the previous page is shown
+* *(bots)* Show a newly created bot on the page it lands on
+* *(caldav)* Stop reporting home sets as calendars
+* *(caldav)* Report home sets as non-calendars through caldav-go
+* *(caldav)* Parse Z-suffixed timestamps as UTC (#3883)
+* *(caldav-tokens)* Honour page in the v2 token list
+* *(ci)* Use upstream LLM action
+* *(cli)* Audit user change-status
+* *(client)* Stamp the response status onto Echo-level error bodies
+* *(client)* Keep a newer pending secret mutation when an older call settles
+* *(client)* Hand mutations their request context and never toast its aborts
+* *(comments)* Stop returning the author's email when reading a single comment
+* *(config)* Migrate deprecated webhooks.* keys after loading the config
+* *(datepicker)* Defer quick-select focus after pointer clicks
+* *(datepicker)* Wait for Tab before focusing quick select
+* *(datepicker)* Remove popup timing workarounds
+* *(datepicker)* Confirm typed times with Enter
+* *(dates)* Restore the DateKebab type
+* *(dates)* Preserve text when no date expression matches
+* *(dates)* Respect time format in date tooltips
+* *(db)* Redact PostgreSQL credentials from connection errors (#3707)
+* *(db)* Disable prepared statements when ParadeDB is installed
+* *(desktop)* Re-add ad-hoc signing in macos builds
+* *(doctor)* Qualify PostgreSQL system catalog queries
+* *(doctor)* Check OIDC discovery through the outgoing proxy
+* *(dragging)* Declare typed list items and draggable slots
+* *(dump)* Rebuild project_ancestors after restoring a dump
+* *(editor)* Don't strike through nested checklist items of a checked parent (#3715)
+* *(editor)* Do not crash on enter with a selection starting at a block boundary
+* *(editor)* Stop positioning suggestion popups after teardown
+* *(editor)* Keep suggestion popups anchored to the caret while scrolling
+* *(editor)* Do not crash when pasting markdown with an empty list item
+* *(editor)* Repair pasted content the schema cannot hold
+* *(editor)* Keep formatting when pasting rich text
+* *(editor)* Test rendered filter decorations
+* *(editor)* Remove ignored StarterKit history option
+* *(editor)* Type slash command suggestion options
+* *(editor)* Export the emoji suggestion prop type
+* *(editor)* Narrow DOM targets and checkbox click events
+* *(editor)* Keep double-clicked text in place and put the cursor there
+* *(errors)* Update the attachment size webtest and yaegi symbols for the moved codes
+* *(feeds)* Set target on task assigned notifications in atom feed
+* *(files)* Map ErrFileDoesNotExist to a 404 http error
+* *(files)* Move ErrCodeFileIsTooLarge off the task sort param code
+- **BREAKING**: uploading a file larger than the configured limit now returns 4035 instead of 4013.
+* *(filters)* Keep date filter boundaries inside the driver's year range
+* *(filters)* Highlight unquoted date, label and project values
+* *(filters)* Respect filter_include_nulls on saved filter views
+* *(filters)* Return a boolean from query detection
+* *(filters)* Preserve generic route filter ref types
+* *(frontend)* Keep avatar and name visible in a narrow multiselect (#3714)
+* *(frontend)* Don't report errors wrapping axios failures to sentry
+* *(frontend)* Reload on stale chunk load errors instead of reporting them
+* *(frontend)* Don't read attachment name after delete modal closes
+* *(frontend)* Fall back to blob url when FileReader is unavailable
+* *(frontend)* Don't render empty src on avatar images
+* *(frontend)* Skip sentry reports for placeholder image sources
+* *(frontend)* Use shared blob cache for attachment previews
+* *(frontend)* Use shared blob cache for editor images
+* *(frontend)* Don't crash the project view switcher when views are missing
+* *(frontend)* Let the views computed keep its inferred type
+* *(frontend)* Take the project id for gantt from props, not the route
+* *(frontend)* Don't crash the archive modal when the project is gone
+* *(frontend)* Don't render delete confirmation without a target
+* *(frontend)* Don't touch the api token form after it unmounts
+* *(frontend)* Guard password field focus on settings pages
+* *(frontend)* Don't use the tiptap editor after it was destroyed
+* *(frontend)* Guard mention suggestion teardown against a missing renderer
+* *(frontend)* Reject instead of crashing when a blob request has no body
+* *(frontend)* Ignore drag events without a pointer position
+* *(frontend)* Don't render app routes in the logged out shell
+* *(frontend)* Guard the external user check against a null user
+* *(frontend)* Treat html-for-chunk mime errors as stale chunk loads
+* *(frontend)* Don't report browser extension and webview injection errors to sentry
+* *(frontend)* Drop empty sentry events
+* *(frontend)* Fall back to a blob url when reading an svg attachment fails
+* *(frontend)* Notify instead of throwing when an attachment upload fails
+* *(frontend)* Keep Date instances intact when camel casing objects
+* *(frontend)* Never serialize an invalid date
+* *(frontend)* Render nothing instead of throwing on invalid dates
+* *(frontend)* Guard the datepicker toISOString call sites
+* *(frontend)* Keep flatpickr's alt input out of the expiry flex row
+* *(frontend)* Show the server message of a request error given as cause
+* *(frontend)* Drop sentry events for promises rejected with an empty object
+* *(frontend)* Don't render the custom logo img without a custom logo
+* *(frontend)* Skip image errors whose src resolves to the page itself
+* *(frontend)* Disambiguate project and filter settings routes
+* *(frontend)* Close the bucket dropdown after selecting a bucket
+* *(frontend)* Keep the remove assignee button below popups
+* *(frontend)* Stop dropping DOMExceptions before they reach sentry
+* *(frontend)* Don't report broken images inside user content
+* *(frontend)* Hold sidebar project list updates until a drag ends
+* *(frontend)* Handle the pop sound play() rejection (#4030)
+* *(frontend)* Delay task loading spinners for fast requests
+* *(frontend)* Delay project, filter, sharing and time entry spinners
+* *(frontend)* Delay spinners inside shared input and card components
+* *(frontend)* Keep kanban add-task input disabled while the create is in flight
+* *(frontend)* Delay task detail partial and quick actions spinners
+* *(frontend)* Delay webhook, sharing and project background spinners
+* *(frontend)* Delay admin, team, label and session spinners
+* *(frontend)* Hide token creation on disabled bots
+* *(frontend)* Show a rate limit message when booting hits a 429
+* *(gantt)* Retain inferred route query type
+* *(histoire)* Correct button import casing
+* *(home)* Omit unset background filter styles
+* *(home)* Filter empty label query values
+* *(i18n)* Exclude bound keypaths from literal key checks
+* *(i18n)* Type lowercase Day.js locale keys
+* *(i18n)* Pass typed interpolation objects and plural counts
+* *(i18n)* Derive the message schema from English translations
+* *(import)* Create imported tasks in one batch with preserved indexes
+* *(inputs)* Retain numeric multiselect result indexes
+* *(inputs)* Type emoji picker component and element refs
+* *(kanban)* Do not crash when moving a task into a bucket that is not loaded
+* *(kanban)* Resolve the moved task by its id when dropping it
+* *(kanban)* Resolve the moved bucket by its id when dropping it
+* *(kanban)* Don't write a bucket update into a board that was replaced
+* *(kanban)* Keep bucket footer out of the task scroll container
+* *(kanban)* Keep the add task button under the bucket content (#3888)
+* *(kanban)* Move tasks into saved filter done bucket when done elsewhere
+* *(kanban)* Type drag events timers and debug flag
+* *(labels)* Remove task associations when deleting a label
+* *(list)* Resolve the dropped task by its id when saving its position
+* *(mage)* Create the frontend dist placeholder for test and worktree targets
+* *(mage)* Run webtests in test:filter instead of silently skipping them
+* *(metrics)* Don't log an error for every unauthenticated request
+* *(migration)* Quote index identifiers so the swap works on postgres
+* *(migration)* Don't report upstream 4xx migration failures to sentry
+* *(migration)* Return 400 when an import zip has no data file
+* *(migration)* Use 14009 for ErrNoDataFileInZip to avoid clashing with #3745
+* *(migration)* Handle a CSV without data rows
+* *(migration)* Return 400 for unparseable import files
+* *(migration)* Treat a truncated import file as a client error too
+* *(migration)* Use 14010 for ErrInvalidImportFile, 14008 is taken
+* *(migration)* Do not report 4xx domain errors to sentry
+* *(migration)* Move zip/empty file error codes off the api token codes
+- **BREAKING**: a failed import now returns 14011 instead of 14001 and 14012 instead of 14002.
+* *(migration)* Return 400 instead of 500 for broken vikunja exports
+* *(migration)* Preserve todoist task descriptions (#3819)
+* *(migration)* Leave subscriptions unique index to its dedupe migration
+* *(migration)* Answer 412 instead of 500 when a migration claim collides
+* *(migration)* Judge an abandoned claim by a heartbeat, not by start time
+* *(migration)* Log migration start and completion at info level
+* *(migration)* Don't report a failed success mail as a failed migration
+* *(migration)* Run file imports in the background
+* *(migration)* Keep a queued import upload out of the storage quota
+* *(migration)* Remove the partial blob of a failed import upload write
+* *(migration)* Clean up label_tasks rows orphaned by deleted labels
+* *(migration)* Route Trello API requests through the outgoing client
+* *(multiselect)* Keep multiple value an array while a create is pending
+* *(notifications)* Narrow unknown errors without crashing
+* *(notifications)* Fetch the inbox only once the first socket connection settles
+* *(notifications)* Skip mail rendering when the mailer is disabled
+* *(popup)* Open the popup on browsers without the Popover API
+* *(project)* Don't crash the background settings when no project is loaded
+* *(project)* Skip background previews whose blur hash can't be decoded
+* *(projects)* Narrow filter routes and specify submit events
+* *(projects)* Normalize route ids before lookup
+* *(projects)* Guard absent project ids in list actions
+* *(projects)* Avoid refetching patched project lists
+* *(projects)* Count a project as default only for its owner
+* *(projects)* Let owners delete their own default project
+* *(projects)* Let a nearer grant lower an inherited permission
+* *(quick-actions)* Handle a null current project
+* *(quick-actions)* Type keyboard shortcut events
+* *(ratelimit)* Don't log an error for unauthenticated requests
+* *(reminders)* Skip inactive assignees when collecting task users
+* *(reminders)* Show due reminders in notifications without email
+* *(restore)* Restore empty json column values as NULL
+* *(restore)* Convert numeric bools when restoring into postgres
+* *(router)* Type lazy modal component loaders
+* *(router)* Declare the auth guard dependency contract
+* *(router)* Use supported scroll position properties
+* *(router)* Don't persist one-time tokens in last visited route
+* *(routes)* Send and expose Retry-After on rate-limited responses
+* *(saved-filters)* Delete by id instead of every loaded field
+* *(sentry)* Drop the router and async component errors a stale chunk causes
+* *(sentry)* Drop the WKWebView postMessage error host apps inject
+* *(sentry)* Group reported errors by the error, not the reporting frame
+* *(sentry)* Stop attaching component props to error events
+* *(sentry)* Redact one-time tokens from urls in events, spans and replays
+* *(sentry)* Only report resource load failures for fetched urls
+* *(sessions)* Clamp the page against real data, not the placeholder
+* *(sessions)* Break last_active ties by id so pages stay stable
+* *(settings)* Only save the settings that changed onto the server's current settings
+* *(sharing)* Require project admin to manage link shares
+* *(sharing)* Delete a user's webhooks when they lose project access
+* *(sharing)* List what is deleted when removing project access
+* *(sharing)* Call the shared entity a project in the remove dialog
+* *(shortcuts)* Narrow event targets and type test listeners
+* *(table)* Show priorities for completed tasks
+* *(table)* Preserve sort field types when filtering columns
+* *(task)* Tolerate partial tasks when preparing a task for the api
+* *(task)* Do not replace the related tasks of the task being saved
+* *(task)* Type the related task entries in processModel
+* *(task)* Remove duplicate close button in task detail modal
+* *(task)* Make modal close button readable on task card
+* *(task)* Cancel the debounced scroll-container lookup when the detail view unmounts
+* *(tasks)* Stop mapTasksDeep from descending into the updated task
+* *(tasks)* Keep cached related tasks one level deep like the API
+* *(tasks)* Retain inferred task draft defaults
+* *(tasks)* Type optional task color styles
+* *(tasks)* Keep id as the final sort tie-breaker
+* *(tasks)* Narrow caught task creation errors
+* *(tasks)* Handle absent bucket and deferred date values
+* *(tasks)* Handle absent repeat task values
+* *(tasks)* Type task links and guard optional list fields
+* *(tasks)* Align overview date and event types
+* *(tasks)* Preserve detail draft types and narrow history state
+* *(tasks)* Return no tasks when a search has no project scope
+* *(tasks)* Skip position recalculation for views without projects
+* *(teams)* Order team list by relevance and id before paginating
+* *(teams)* Clamp an out-of-range team list page
+* *(test)* Rebuild project_ancestors when the testing API resets projects
+* *(tests)* Type fixture values for pgx parameter binding
+* *(tests)* Narrow parsed dates before assertions
+* *(tests)* Use the auth type value union
+* *(typecheck)* Inherit app libraries in Vitest
+* *(typecheck)* Declare Workbox service worker globals
+* *(types)* Import reactive value types from Vue
+* *(ui)* Avoid expanding icon unions in prop defaults
+* *(ui)* Register buttons without expanding component unions
+* *(upcoming)* Reload tasks when date filter toggles change
+* *(user)* Move ErrCodeOpenIDCustomScopeMalformed off the username code
+- **BREAKING**: a malformed OIDC custom scope now returns 1038 instead of 1022.
+* *(user)* Give ErrCodeTOTPPasscodeUsed a unique error code
+- **BREAKING**: a reused TOTP passcode now returns 1039 instead of 1025.
+* *(user)* Give ErrCodeAccountLocked a unique error code
+- **BREAKING**: a locked account now returns 1040 instead of 1026.
+* *(user)* Fallback empty user timezone to valid UTC location (#3965) (#3991)
+* *(user)* Only allow writable projects as the default project
+* *(user)* Revoke sessions when too many TOTP attempts lock the account
+* *(utils)* Honor proxy env vars for outgoing requests
+* *(utils)* Exempt the proxy dial from the SSRF guard
+* *(utils)* Use the configured proxy without a password
+* *(utils)* Stop exempting direct requests to the proxy address from the SSRF guard
+* *(validation)* Parse v2 request body errors
+* *(views)* Preserve saved sort restoration during navigation
+* *(views)* Load tasks after restoring the saved query
+* *(webhooks)* Add stable id ordering to Webhook.ReadAll
+* *(websocket)* Type the first-connection timer so clearTimeout accepts it
+* *(websocket)* Check the session and close sockets on revocation
+* *(websocket)* Refresh an expired token before reconnecting
+* Don't report failed webhook deliveries to sentry ([8dcd71d](8dcd71db73ebc7466b0a00fb49b0742ed9910a9a))
+* Return 404 instead of 500 when a stored file is missing from disk ([fe52d4e](fe52d4e23ee41975a8caea33c6ebedb2e2a8eb89))
+* Fall back to full recalculation when updating a task position ([2069759](206975997f2301fd1ae183ac9cbdf63e26901ac5))
+* Unwrap wrapped domain errors in the http error handler ([c7bd8ba](c7bd8ba20912af3f083cd2d4be031a3690bf095c))
+* Unwrap wrapped domain errors in attachment upload results ([79083df](79083df2ea9dd21559184ff614d8a1771d206eac))
+* Lock project views before writing task positions on create ([d20d4da](d20d4da86797f10bf36ef49b9f37d21dd6dd4546))
+* Lock project views before writing task positions on update and delete ([2a0f16a](2a0f16a96770c08283cc1f5aa6c1934b6fd12494))
+* Lock project views before writing task positions in saved filter sync ([33e82a9](33e82a956d49c1e0e69c78c32abf8b3b37128fea))
+* Lock project views before deleting a project's task positions ([a9a9945](a9a9945bc88a18c7818c521c8ded47424bd7f8bc))
+* Lock views before repairing task positions ([72844bf](72844bf71587d75aa72e492c3d9c3c09d03d6b91))
+
+### Dependencies
+
+* *(deps)* Update crowdin/github-action action to v3.0.1
+* *(deps)* Update dependency @sentry/vue to v10.72.0
+* *(deps)* Update aws-sdk-go-v2 monorepo
+* *(deps)* Update dependency happy-dom to v20.11.15
+* *(deps)* Update module github.com/aws/aws-sdk-go-v2/config to v1.33.2
+* *(deps)* Update dependency ip-address to v10.7.0
+* *(deps)* Update pnpm to v11.25.0
+* *(deps)* Update dependency serialize-javascript to v7.1.1
+* *(deps)* Update module github.com/coreos/go-oidc/v3 to v3.21.0
+* *(deps)* Update dependency go to v1.27.1
+* *(deps)* Update dependency happy-dom to v20.12.0
+* *(deps)* Update module github.com/go-sql-driver/mysql to v1.10.1
+* *(deps)* Update ghcr.io/techknowlogick/xgo:go-1.27.x docker digest to 8cc742b
+* *(deps)* Update module golang.org/x/crypto to v0.56.0
+* *(deps)* Update dev-dependencies
+* *(deps)* Update dependency @sentry/vue to v10.73.0
+* *(deps)* Update tiptap to v3.30.6
+* *(deps)* Update dependency undici@7 to v8.10.1
+* *(deps)* Update module github.com/yuin/goldmark/v2 to v2.0.1
+* *(deps)* Update dependency undici@6 to v8.10.1
+* *(deps)* Update tiptap to v3.31.0
+* *(deps)* Update crowdin/github-action action to v3.0.2
+* *(deps)* Update module github.com/mattn/go-sqlite3 to v1.14.52
+* *(deps)* Update dependency @tiptap/vue-3 to v3.31.0
+* *(deps)* Update pnpm/action-setup action to v6.1.0
+* *(deps)* Update dependency fast-uri@3 to v4.1.4
+* *(deps)* Update dependency vue-router to v5.3.1
+* *(deps)* Update dependency happy-dom to v20.13.2
+* *(deps)* Update dependency postcss to v8.5.27
+* *(deps)* Update tiptap to v3.31.1
+* *(deps)* Update tiptap to v3.31.2
+* *(deps)* Update mcr.microsoft.com/playwright docker tag to v1.63.0 (#3806)
+* *(deps)* Update tiptap to v3.31.3
+* *(deps)* Update danielroe/provenance-action digest to ba56f4e
+* *(deps)* Update dependency postcss to v8.5.28
+* *(deps)* Update module github.com/jackc/pgx/v5 to v5.11.0
+* *(deps)* Update dependency undici@7 to v8.10.2
+* *(deps)* Group all undici variants in Renovate
+* *(deps)* Update dependency undici@6 to v8.10.2
+* *(deps)* Update danielroe/provenance-action digest to 345413a
+* *(deps)* Update module golang.org/x/oauth2 to v0.37.0
+* *(deps)* Update module golang.org/x/sync to v0.23.0
+* *(deps)* Update module golang.org/x/net to v0.59.0
+* *(deps)* Update node.js to v24.21.0
+* *(deps)* Update module github.com/aws/aws-sdk-go-v2/service/s3 to v1.112.0
+* *(deps)* Update dependency dompurify to v3.4.15
+* *(deps)* Update module golang.org/x/term to v0.46.0
+* *(deps)* Update module golang.org/x/image to v0.46.0
+* *(deps)* Update module github.com/yuin/goldmark/v2 to v2.0.2
+* *(deps)* Update pnpm to v11.26.0
+* *(deps)* Update dependency marked to v18.0.12
+* *(deps)* Pin caldav-go to the merged fork commit
+* *(deps)* Add the MCP go-sdk and jsonschema-go
+* *(deps)* Update appleboy/llm-action digest to 7752011
+* *(deps)* Update module github.com/yuin/goldmark/v2 to v2.1.1
+* *(deps)* Update dependency @sentry/vue to v10.74.0
+* *(deps)* Update dependency @babel/core to v8.0.5
+* *(deps)* Update dependency floating-vue to v5.4.0
+* *(deps)* Update danielroe/provenance-action digest to c40e78d
+* *(deps)* Update dependency markdown-it to v15.0.2
+* *(deps)* Update dependency rollup to v4.63.2
+* *(deps)* Update dependency js-yaml to v5.4.2
+* *(deps)* Update dependency js-yaml@4 to v5.4.2
+* *(deps)* Update dependency marked to v18.0.13
+* *(deps)* Update module github.com/olekukonko/tablewriter to v1.1.5
+* *(deps)* Update docker/build-push-action action to v7.4.0
+* *(deps)* Update docker/setup-buildx-action action to v4.4.1
+* *(deps)* Update dependency rollup to v4.63.3
+* *(deps)* Update pnpm to v11.27.0
+* *(deps)* Update jlumbroso/free-disk-space action to v1.3.2
+* *(deps)* Update module github.com/yuin/goldmark/v2 to v2.1.3
+* *(deps)* Update axllent/mailpit docker tag to v1.31.2
+* *(deps)* Update dependency ip-address to v10.7.2
+* *(deps)* Update node.js to ebfe2f9
+* *(deps)* Update dependency brace-expansion@5 to v5.0.12
+* *(deps)* Update postgres:18 docker digest to 86c951e
+* *(deps)* Update axllent/mailpit docker tag to v1.31.3
+* *(deps)* Update postgres:18 docker digest to 5a5a84b
+* *(deps)* Update aws-sdk-go
+* *(deps)* Bump dompurify from 3.4.15 to 3.4.16 in /frontend
+* *(deps)* Update dependency serialize-javascript to v7.1.2 [security]
+* *(deps)* Update dependency fast-uri@3 to v4.1.5 [security]
+* *(deps)* Update github-actions
+* *(frontend)* Drop removed editor deps from extension tests
+
+### Documentation
+
+* *(agents)* Require generated clients for new API routes
+* *(agents)* Document query cache conventions for frontend mutations
+* *(agents)* Route component mutations through use*Mutation hooks
+* *(agents)* Record conventions from the projects and project views migrations
+* *(agents)* Add query cache and mutation call rules from the v2 sharing migration
+* *(agents)* Add frontend UI state, v-model and focus rules
+* *(agents)* Require stored-state e2e checks and flag tests that cannot fail
+* *(agents)* Cover shared helper PRs, stack layers and i18n-safe renames
+* *(agents)* Apply the one-entry-per-line literal rule to frontend code
+* *(agents)* Record the v2 error shape, response normalization and patch-only boards
+* *(agents)* Add e2e cache, drag fixture and sdk mock rules from the task migration review
+* *(agents)* Fixup targets, cascade rebases and pre-merge squash for stacks
+* *(agents)* Point secret-bearing mutations at useSecretMutation
+* *(agents)* Describe the generated-client frontend conventions
+* *(ai)* Add sentry-triage skill
+* *(api)* Declare web.HTTPError and all refresh token 401 codes on v1 refresh
+* *(code-style)* Require multi-line composite literals
+* *(config)* Document proxy env var fallback for outgoing requests
+* *(config)* Document proxy credentials and OIDC coverage
+* *(e2e)* Add spec-writing gotchas and late full-suite failure triage
+* *(queries)* Correct pagination limit behavior
+* *(skills)* Only declare added columns in migration structs
+* Add prepare-worktree and run-e2e-tests skills ([993d0cc](993d0ccf33dde190cfc79521c93e460758465062))
+* Trim derivable content from AGENTS.md ([e4f8187](e4f8187c96de7802221205156a5976fb765ec311))
+* Note sha256 convention for high-entropy tokens ([2699eb0](2699eb00bf79191e84571818443d56a0508ac4bc))
+* Prefer existing e2e coverage over component tests ([5424113](5424113e990ffe072361ba6d0a08ae40a1c83b81))
+* Add swagger annotations for the OAuth 2.0 endpoints (#3837) ([a59dbc2](a59dbc2842ca7ee014e36e894a77349540fa475d))
+* Split AGENTS.md into progressive-disclosure docs ([0c2963d](0c2963d5a7520aa1a599ae851f5e3fdd71512827))
+* Describe MCP exposure for v2 contributors ([f16a5d6](f16a5d6dff168d96b631a5fe5c6725df4fcf739f))
+
+### Features
+
+* *(account)* Save settings as a merge patch of the changed fields
+* *(admin)* Filter and sort the admin project list
+* *(admin)* Show the capped-results hint in the admin pickers
+* *(admin)* Show the capped-results hint in the admin project owner filter
+* *(api)* Generate canonical v2 frontend client
+* *(api)* Redirect historical task indexes on v2
+* *(api)* Read the current user's general settings on v2
+* *(api-tokens)* Verify tokens by indexed sha256 instead of pbkdf2
+* *(api-tokens)* Add the mcp:access scope and permission helpers
+* *(api-v2)* Export the rich-text format header
+* *(auth)* Return error code 16005 when the refresh cookie is missing
+* *(auth)* Route OIDC requests through the outgoing proxy
+* *(client)* Toast failed query reads globally
+* *(config)* Default per-category log levels to log.level
+* *(datepicker)* Add vue-native calendar, shortcut and time components
+* *(datepicker)* Rebuild the date picker without flatpickr
+* *(frontend)* Configure v2 client runtime
+* *(frontend)* Add shared attachment blob cache
+* *(frontend)* Add shared UserAvatar component
+* *(frontend)* Show pro license status in about dialog
+* *(frontend)* Filter and sort the admin project list
+* *(frontend)* Add useDelayedLoading composable
+* *(gantt)* Show tooltip with full title on bars too narrow for their label
+* *(i18n)* Add section headings for the overdue tasks mail
+* *(invites)* Add admin-managed user invite links
+* *(license)* Add user_invites feature
+* *(link-sharing)* Add generated queries and share helpers
+* *(log)* Add log.httplevel and log requests by status
+* *(mcp)* Derive tool specs from the v2 OpenAPI document
+* *(mcp)* Dispatch tool calls through the v2 handlers
+* *(mcp)* Add catalog discovery and execution meta-tools
+* *(mcp)* Add the module and streamable-http transport
+* *(mcp)* Expose connection settings and token presets
+* *(metrics)* Optional Go profiler endpoint at /debug/pprof
+* *(migration)* Typed error for failed upstream requests
+* *(migration)* Add token_sha256 to api_tokens and make legacy hash columns nullable
+* *(migration)* Create and backfill project_ancestors
+* *(migration)* Record whether a migration succeeded
+* *(migration)* Show import progress and outcome in the migration views
+* *(migration)* Keep queued import uploads in the file storage
+* *(multiselect)* Hint when the results list only the first matches
+* *(popup)* Anchor with floating-ui and open as a bottom sheet on mobile
+* *(project-sharing)* Add generated membership queries and mutations
+* *(projects)* Maintain a project_ancestors closure table
+* *(queries)* Support optimistic updates in contextMutationOptions
+* *(quick-add)* Set first due date for repeating tasks without a date
+* *(reminders)* Track whether a task user is an assignee
+* *(reminders)* Split overdue mail into assigned and followed sections
+* *(routes)* Serve the MCP endpoint at /api/v2/mcp
+* *(sentry)* Derive a stable fingerprint from an error
+* *(settings)* Add MCP tokens and client connection guides
+* *(task)* Improve relation task search results (#3711)
+* *(tasks)* Add task index counters and historical aliases
+* *(tasks)* Allocate task indexes from the per-project counter
+* *(teams)* Add generated queries and fenced membership mutations
+* *(tokens)* Support supplied routes and locked permissions
+* *(ui)* Add a bottom sheet variant to Modal
+* *(user-search)* Add scoped generated client queries
+* *(webhooks)* Paginate the webhook list
+* *(websocket)* Expose whether the session's first connection is still pending
+* *(websocket)* Re-authenticate open sockets with a renewed token
+* Add /.well-known/change-password redirect ([5cb2838](5cb283802452ee1baf69e83686eaaee279740574))
+
+### Miscellaneous Tasks
+
+* *(ai)* Make vikunja skills generally available
+* *(client)* Regenerate for the user settings read and patch
+* *(client)* Regenerate the frontend API client
+* *(frontend)* Disable sentry rage click issues
+* *(frontend)* Regenerate v2 client for the per_page docs
+* *(frontend)* Regenerate API client for admin project filters
+* *(i18n)* Update translations via Crowdin
+* *(renovate)* Default to a weekly schedule
+* *(renovate)* Group overrides monthly and block major bumps
+* *(renovate)* Update github actions and digests monthly
+* *(renovate)* Group aws-sdk-go monthly and golang.org/x weekly
+* *(renovate)* Update node and pnpm monthly
+* *(renovate)* Group xgo image with go releases
+* Remove flatpickr ([911842d](911842d1256b3889c3a5d1b5e8a18cc954795bfe))
+
+### Other
+
+* *(frontend)* Fail CI on typecheck errors
+* *(other)* Verify generated frontend client is current
+* *(other)* Update auth.go
+* *(other)* [skip ci] Updated swagger docs
+* *(other)* [skip ci] Updated yaegi symbols
+* *(other)* Keep TaskModel.created and updated as plain Dates
+* *(other)* Refactor comment for NewReadSession function
+
+Updated the comment for NewReadSession to clarify its behavior regarding transaction handling and connection pooling.
+* *(other)* Quote API cleanup trap for shellcheck
+
+### Performance
+
+* *(auth)* Reuse the api token owner from the request context
+* *(db)* Use the pgx driver for postgres
+* *(db)* Default connection lifetime 30 min instead of 10 s
+* *(db)* Match the leading SQL keyword without regexps
+* *(db)* Scan WITH statements for write verbs without a regexp
+* *(db)* Memoize single-row task, project and user lookups per session
+* *(db)* Read handlers and token auth run without a transaction
+* *(log)* Skip formatting database log lines the level would drop
+* *(projects)* Store the parent of top-level projects as null
+* *(projects)* Partial index on parent_project_id for child projects (#3777)
+* *(projects)* Resolve project access and ancestors through project_ancestors
+* *(subscriptions)* Bind entity and user ids as parameters instead of literals (#3776)
+* *(tasks)* Index (project_id, done, due_date) instead of (done, due_date)
+
+### Refactor
+
+* *(admin)* Add generated queries and scoped mutation callbacks
+* *(admin)* Rename wire fields (mechanical)
+* *(admin)* Use query subscriptions for admin pages
+* *(admin)* Remove legacy resource stacks
+* *(admin)* Fetch only the first page of user picker matches
+* *(admin)* Fetch only the first page of team picker matches
+* *(admin)* Share the picker page size
+* *(admin)* Keep the match total in admin picker queries
+* *(api-tokens)* Use the native date picker for custom expiry
+* *(api-tokens)* Share the bearer selection and usage audit
+* *(api-tokens)* Add generated queries and mutations
+* *(api-tokens)* Use generated fields and types (mechanical)
+* *(api-tokens)* Share cached lists across settings consumers
+* *(api-tokens)* Delete legacy resource stack
+* *(api-tokens)* Query token lists page by page
+* *(api-tokens)* Paginate the token settings and bot token lists
+* *(api-v2)* Rename the projecttask path parameter to task
+* *(attachments)* Add generated queries and cache mutations
+* *(attachments)* Switch consumers to generated types (mechanical)
+* *(attachments)* Activate query-owned uploads and previews
+* *(attachments)* Delete legacy attachment and file layers
+* *(attachments)* Opt blob downloads out of the global error toast
+* *(auth)* Expose identity key
+* *(auth)* Refresh through generated public SDK calls
+* *(auth)* Migrate session operations to the v2 SDK
+* *(avatar)* Add image and provider query operations
+* *(avatar)* Subscribe to blobs and mutate through v2
+* *(avatar)* Delete the legacy avatar stack
+* *(bots)* Add generated resource queries and mutations
+* *(bots)* Subscribe settings to v2 query cache
+* *(bots)* Delete legacy service
+* *(bots)* Query the bot list one page at a time
+* *(bots)* Paginate the bot settings page
+* *(caldav)* Add token queries and generated mutations
+* *(caldav)* Switch token types (mechanical)
+* *(caldav)* Subscribe to tokens and scope creation secrets
+* *(caldav)* Delete the legacy token stack
+* *(caldav-tokens)* Page the token list query on the server
+* *(caldav-tokens)* Paginate the settings token table
+* *(caldav-tokens)* Adopt shared pagination helpers for the token list
+* *(client)* Extract shared request-context infrastructure
+* *(client)* Add a shared blob response guard
+* *(client)* Move the blob response guards onto expectBlob
+* *(client)* Add a secret-bearing mutation composable
+* *(client)* Move URL imports off the fetcher (mechanical)
+* *(client)* Store the API base suffix-less and canonicalize v2 URLs
+* *(client)* Delete shared legacy infrastructure and Axios
+* *(client)* Share the paginated envelope normalisation as toPaginated
+* *(client)* Move normalizePageNumber into the pagination helpers
+* *(client)* Share removing a deleted row from cached pages
+* *(client)* Add a shared out-of-range page clamp
+* *(comments)* Add paged queries and mutation bookkeeping
+* *(comments)* Switch consumers to generated types (mechanical)
+* *(comments)* Activate paged queries and local editor drafts
+* *(comments)* Delete legacy comment layers
+* *(config)* Switch consumers to wire fields (mechanical)
+* *(config)* Bootstrap through the generated public client
+* *(config)* Drop the no-op empty license.key default
+* *(db)* Add search relevance order helper
+* *(deletion)* Add generated account lifecycle mutations
+* *(deletion)* Reconcile scheduled deletion through queries
+* *(deletion)* Delete the legacy account service
+* *(email)* Add generated account email mutations
+* *(email)* Use the wire field in the form (mechanical)
+* *(email)* Submit account changes through query mutations
+* *(email)* Delete the legacy email stack
+* *(export)* Add metadata query and generated actions
+* *(export)* Query status and download through generated actions
+* *(export)* Delete the legacy export service
+* *(filters)* Reopen the date picker instead of ignoring clicks
+* *(frontend)* Migrate labels to v2 client
+* *(frontend)* Consolidate task identifier display
+* *(frontend)* Use UserAvatar in User.vue
+* *(frontend)* Use UserAvatar in Comments.vue
+* *(frontend)* Use UserAvatar in the app header
+* *(frontend)* Use UserAvatar in the mention suggestion list
+* *(frontend)* Use UserAvatar in the comment quote node
+* *(frontend)* Migrate project navigation to v2 client
+* *(frontend)* Stop hydrating link-share project store
+* *(frontend)* Extract useTableSort composable
+* *(frontend)* Pass raw loading flags to self-delaying components
+* *(frontend)* Drop the repeated rate limit check around ApiConfig
+* *(gantt)* Replace the flatpickr range input with DateRangeInput
+* *(helpers)* Extract getScrollParent from task detail view
+* *(humabridge)* Export the echo-context accessor
+* *(kanban)* Add bucket mutations and scoped pagination
+* *(labels)* Move cache writes into mutation options
+* *(labels)* Render the label create row through the createOption slot
+* *(labels)* Fetch all label pages through fetchAllPages
+* *(link-shares)* Create link shares through useSecretMutation
+* *(link-sharing)* Use generated fields (mechanical)
+* *(link-sharing)* Manage links through query subscriptions
+* *(link-sharing)* Delete legacy link sharing layers
+* *(migration)* Scan the vikunja-file archive once before importing
+* *(migration)* Parse the csv import config once per request
+* *(migration)* Tidy the ticktick, wekan and csv read paths
+* *(migrators)* Add generated provider operations and status queries
+* *(migrators)* Use generated credential body (mechanical)
+* *(migrators)* Subscribe views and background polling to v2 queries
+* *(migrators)* Remove legacy migration services
+* *(models)* Load tasks by id through the memoized GetTaskByIDSimple
+* *(models)* Drop the unused GetProjectsByIDs
+- **BREAKING**: drop the unused GetProjectsByIDs
+* *(multiselect)* Give the create option its own slot
+* *(multiselect)* Drop unreachable string branches from search result slots
+* *(notifications)* Rename local that shadowed the mail package
+* *(notifications)* Add generated queries and display helpers
+* *(notifications)* Rename read timestamp (mechanical)
+* *(notifications)* Subscribe inbox to query cache
+* *(notifications)* Remove legacy resource stack
+* *(password)* Add generated password mutations
+* *(password)* Use wire fields in the change form (mechanical)
+* *(password)* Submit forms through generated mutations
+* *(password)* Delete the legacy password stacks
+* *(popup)* Show the popup box as a native popover
+* *(popup)* Drop consumer styles the top layer replaces
+* *(popup)* Drop the stale hint about positioning popups via CSS
+* *(popup)* Drop the unused hasOverflow prop
+* *(project)* Anchor the sort and column popups to their triggers
+* *(project-backgrounds)* Migrate project backgrounds to v2 client
+* *(project-backgrounds)* Derive the current project background from the query cache
+* *(project-backgrounds)* Take the delete mutation input as an object
+* *(project-backgrounds)* Fence background mutations through contextMutationOptions
+* *(project-sharing)* Use generated relation types (mechanical)
+* *(project-sharing)* Reconcile sharing controls through query caches
+* *(project-sharing)* Remove legacy sharing layers
+* *(project-sharing)* Render user and team sharing components (mechanical)
+* *(project-views)* Migrate project views to the v2 client
+* *(project-views)* Fence view mutations through contextMutationOptions
+* *(projects)* Extract query and mutation data layer
+* *(projects)* Fence project mutations through contextMutationOptions
+* *(projects)* Fetch all project pages through fetchAllPages
+* *(queries)* Remove hand-rolled request-context fencing helpers
+* *(queries)* Share the paginated envelope, page count and page size helpers
+* *(queries)* Pass optimistic context to settled callbacks
+* *(queries)* Let full-list sweeps use the server page size
+* *(queries)* Drop the stale v2 per_page maximum
+* *(queries)* Let comments and time entries use the server page size
+* *(reactions)* Add generated mutations and immutable updates
+* *(reactions)* Switch consumers to generated types (mechanical)
+* *(reactions)* Reconcile task reactions without refetching
+* *(reactions)* Delete legacy reaction layers
+* *(saved-filters)* Migrate saved filters to v2 client
+* *(saved-filters)* Fence saved filter mutations through contextMutationOptions
+* *(session)* Add session queries and revocation mutation
+* *(session)* Use generated types and wire fields (mechanical)
+* *(session)* Subscribe to the session cache
+* *(session)* Delete the legacy session stack
+* *(sessions)* Query the session list page by page
+* *(sessions)* Paginate the session settings page
+* *(settings)* Add account queries and editable drafts
+* *(settings)* Use wire field names in consumers (mechanical)
+* *(settings)* Read profile state from account queries
+* *(settings)* Delete the legacy settings stack
+* *(sharing)* Add a shared list for user and team project shares
+* *(sharing)* Add user and team sharing components
+* *(sharing)* Remove UserTeam component
+* *(subscriptions)* Toggle project and task subscriptions through v2
+* *(subscriptions)* Move task subscriptions into query mutations
+* *(subscriptions)* Switch to generated fields (mechanical)
+* *(subscriptions)* Remove adapters and wire task mutations
+* *(subscriptions)* Delete legacy subscription model and type
+* *(tasks)* Use the native picker for due dates, reminders and postponing
+* *(tasks)* Create quick-add labels through the label mutation
+* *(tasks)* Extract task domain helpers
+* *(tasks)* Add task and board query definitions
+* *(tasks)* Reconcile task detail list and board caches
+* *(tasks)* Add generated task mutations and optimistic moves
+* *(tasks)* Switch consumers to generated types (mechanical)
+* *(tasks)* Activate query-owned tasks and boards
+* *(tasks)* Retire legacy task and kanban stacks
+* *(tasks)* Extract quick-add orchestration into useQuickAddTask
+* *(tasks)* Switch quick-add consumers to useQuickAddTask
+* *(tasks)* Give each task consumer the mutations it triggers
+* *(tasks)* Let task rows own only the mutations they trigger
+* *(tasks)* Remove the useTaskActions facade
+* *(tasks)* Opt task reads out of the global error toast
+* *(tasks)* Remove unused Zod repeat schema
+* *(teams)* Use generated team types and fields (mechanical)
+* *(teams)* Read live memberships and preserve edit drafts
+* *(teams)* Move team selectors to query subscriptions
+* *(teams)* Keep embedded team responses in generated form
+* *(teams)* Delete legacy team and member layers
+* *(teams)* Split the team list into paged and search queries
+* *(teams)* Switch team pickers to the first-page search query
+* *(teams)* Paginate the team list page
+* *(teams)* Filter team list by membership subquery instead of DISTINCT join
+* *(time-tracking)* Add entry queries and timer mutations
+* *(time-tracking)* Switch generated fields (mechanical)
+* *(time-tracking)* Activate query-owned timers and entry lists
+* *(time-tracking)* Delete legacy timer store and service
+* *(totp)* Add enrollment queries and mutations
+* *(totp)* Subscribe to status and scope QR object URLs
+* *(totp)* Delete the legacy enrollment stack
+* *(user)* Extract display helpers and auth constants
+* *(user)* Switch imports and wire fields (mechanical)
+* *(user)* Preserve generated user objects in consumers
+* *(user)* Remove legacy user model and interface
+* *(user-search)* Use generated user types (mechanical)
+* *(user-search)* Preserve generated user presentation and fields
+* *(user-search)* Migrate selectors and imperative searches to v2
+* *(user-search)* Remove legacy search services
+* *(users)* Accept display fields in user component
+* *(utils)* Split proxy-aware client from the SSRF guard
+* *(utils)* Rename NewHTTPClient to NewUnguardedHTTPClient
+* *(web)* Read source files through an fs.FS in the error code test
+* *(webhooks)* Add scoped v2 queries and mutations
+* *(webhooks)* Rename wire fields (mechanical)
+* *(webhooks)* Share query-backed subscription management
+* *(webhooks)* Remove legacy resource stack
+* *(webhooks)* Key the webhook list by page instead of fetching every page
+* *(websocket)* Reconcile server events through query mutations
+* *(websocket)* Connect task and timer cache events
+* *(websocket)* Track connection state as a single status
+* Split deleteStaleFilterTasks into collect and delete ([7c11e71](7c11e71430b5afba59b564eb07755c688de948d4))
+
+### Styling
+
+* *(frontend)* Order delayed loading after macros in form components
+
+### Testing
+
+* *(admin)* Cover mutation invalidation and runtime license gating
+* *(admin)* Make admin project search tests ParadeDB independent
+* *(admin)* Pin user picker invalidation on user updates
+* *(api)* Cover the create path of a retried request
+* *(api-tokens)* Cover sha256 fast path, legacy backfill and null legacy columns
+* *(api-tokens)* Verify scoped token persistence and revocation
+* *(api-tokens)* Pin paged token lists and delete across pages
+* *(api-tokens)* Pin route-driven paging of the token settings page
+* *(attachments)* Pin v2 requests and cache reconciliation
+* *(attachments)* Provide Pinia for date formatting
+* *(auth)* Require an iat claim on issued JWTs
+* *(auth)* Cover token expiry checks with a skewed browser clock
+* *(auth)* Pin login with a skewed browser clock end to end
+* *(auth)* Cover generated refresh and problem responses
+* *(avatar)* Pin request sharing and blob lifecycle
+* *(bots)* Cover management persistence and token cache eviction
+* *(bots)* Reproduce disabled bot management failures
+* *(bots)* Pin the paged bot list and cross-page mutations
+* *(bots)* Cover paging through the bot settings page end to end
+* *(bots)* Cover opening an out-of-range bot page directly
+* *(caldav)* Pin one-time secrets and durable token changes
+* *(caldav-tokens)* Pin paged token list and delete across pages
+* *(client)* Pin the normalized shape of Echo-level error bodies
+* *(client)* Pin the global query error toast
+* *(client)* Pin the shared blob response guard
+* *(client)* Pin that secret mutations drop their variables once settled
+* *(client)* Pin v2 URL upgrade and native request errors
+* *(comments)* Pin paging and mutation bookkeeping
+* *(config)* Cover generated bootstrap and feature name schema
+* *(datepicker)* Cover keyboard navigation and mobile opening
+* *(db)* Let AssertExists and AssertMissing match NULL columns
+* *(db)* Cover the session memo
+* *(deletion)* Verify confirmation links and durable cancellation
+* *(e2e)* Update date picker selectors, cover the mobile sheet, fix the API_URL slash
+* *(e2e)* Verify invite registration and SMTP confirmation
+* *(e2e)* Expect the translated invalid password reset token message
+* *(e2e)* Open the used-up invite link in its own browser context
+* *(e2e)* Allow non-routable IPs through outgoingrequests config
+* *(e2e)* Cover admin project list filters and sorting
+* *(e2e)* Expect the project wording in the remove share dialog
+* *(e2e)* Cover websocket re-authentication
+* *(email)* Pin pending account reconciliation and persistence
+* *(export)* Verify metadata invalidation and ZIP downloads
+* *(filters)* Cover reopening the date picker on another date value
+* *(filters)* Mock async editor to avoid loading TipTap after teardown
+* *(frontend)* Assert the archive modal keeps its document title
+* *(frontend)* Type the api token create mock parameter
+* *(frontend)* Cover UserAvatar and avatar cache invalidation
+* *(frontend)* Wait for the delayed task row spinner
+* *(kanban)* Cover saving the position of a dropped bucket
+* *(kanban)* Cover bucket paging and metadata updates
+* *(link-sharing)* Cover cached shares and view-specific URLs
+* *(migration)* Cover api_tokens sha256 migration, sqlite rebuild and re-runs
+* *(migration)* Build the orphan test data from the real label models
+* *(migrators)* Cover cached progress and persistent CSV imports
+* *(multiselect)* Pin search result and create option rendering
+* *(notifications)* Cover inbox persistence and cache events
+* *(notifications)* Cover single inbox fetch and polling fallback end to end
+* *(password)* Verify reset links and changed login credentials
+* *(popup)* Cover the popup without the Popover API
+* *(project-sharing)* Cover membership caches and permissions
+* *(project-sharing)* Cover user and team share lifecycles
+* *(project-sharing)* Pin keyboard sharing, removal cancel and row details
+* *(projects)* Insert raw test projects through one helper that writes their ancestors
+* *(queries)* Pin optimistic and toast fencing for contextMutationOptions
+* *(ratelimit)* Align basic auth rate limit webtests to a fresh window
+* *(reactions)* Pin generated requests and task cache updates
+* *(reminders)* Exercise the subscriber pass in the IsAssignee test
+* *(reminders)* Include reminders exactly at the cron tick
+* *(reminders)* Exclude notifications for completed tasks
+* *(richtext)* Detect capitalization-only edits
+* *(richtext)* Normalize CRLF in code blocks
+* *(saved-filters)* Cover editing and deleting a saved filter end to end
+* *(saved-filters)* Open filter settings modals from a direct URL
+* *(session)* Pin paginated reads and durable revocation
+* *(sessions)* Pin paged session query and revoke across pages
+* *(sessions)* Cover paging and revoking the last row of a page
+* *(settings)* Pin cache ownership and persisted preferences
+* *(settings)* Cover a setting changed elsewhere while the form is open
+* *(subscriptions)* Pin task subscription cache updates
+* *(tasks)* Pin extracted task domain behavior
+* *(tasks)* Pin query scope and board pagination
+* *(tasks)* Cover reconciliation across task caches
+* *(tasks)* Pin mutation writes rollback and partial bulk results
+* *(tasks)* Verify query-backed consumers and navigation
+* *(tasks)* Verify v2 writes and persisted board edits
+* *(tasks)* Pin the loading state of a task list row
+* *(teams)* Cover pagination membership and cache lifecycle
+* *(teams)* Verify member changes and preserve open drafts
+* *(teams)* Pin paged list and first-page search requests
+* *(teams)* Assert the two team pages cover every seeded team once
+* *(time-tracking)* Pin timer scope and list reconciliation
+* *(totp)* Pin enrollment secret and QR lifecycle
+* *(user)* Pin display and avatar cache behavior
+* *(user)* Reject tokens issued for another purpose
+* *(user)* Enforce CalDAV token deletion ownership
+* *(user-search)* Cover scoped v2 search queries
+* *(user-search)* Pin generated user presentation and embedding
+* *(utils)* Preserve fractional duration components
+* *(utils)* Assert avatar crop source pixels
+* *(utils)* Preserve seconds when stripping nanoseconds
+* *(web)* Fail when two packages claim the same world error code
+* *(web)* Catch ErrorCode-prefixed constants in error code uniqueness check
+* *(webhooks)* Verify scoped cache and stored subscriptions
+* *(webhooks)* Pin paged list requests and delete across pages
+* *(websocket)* Pin cache routing and stale connection rejection
+* Expect ErrFileDoesNotExist from LoadFileByID in s3 integration test ([37649d1](37649d1dd2c6db3a7737f983e4b7ae3c479d9852))
+* Remove component tests covered by e2e ([40c97e2](40c97e2e5871e70f1ae72daf2640b623c6ce832f))
+* Focus due date action before keyboard shortcut ([c9a3264](c9a32645943382966ff0a983e67f92306a58f017))
+
 ## [2.6.0] - 2026-08-31
 
 ### Bug Fixes

@@ -40,7 +40,7 @@ import (
 
 // authorizeRequestBody builds a JSON body for the authorize endpoint.
 func authorizeRequestBody(responseType, clientID, redirectURI, codeChallenge, codeChallengeMethod, state string) []byte {
-	body, _ := json.Marshal(map[string]string{ //nolint:errchkjson
+	body, _ := json.Marshal(map[string]string{ //nolint:errchkjson // marshalling a map[string]string cannot fail
 		"response_type":         responseType,
 		"client_id":             clientID,
 		"redirect_uri":          redirectURI,
@@ -82,7 +82,7 @@ func insertLegacyOAuthScopedToken(t *testing.T) string {
 
 	s := db.NewSession()
 	defer s.Close()
-	_, err := s.Insert(token)
+	_, err := s.Nullable("token_sha256").Insert(token)
 	require.NoError(t, err)
 	require.NoError(t, s.Commit())
 
@@ -91,7 +91,7 @@ func insertLegacyOAuthScopedToken(t *testing.T) string {
 
 // doTokenRequest performs a JSON POST to /api/v1/oauth/token and returns the recorder.
 func doTokenRequest(e http.Handler, params map[string]string) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(params) //nolint:errchkjson
+	body, _ := json.Marshal(params) //nolint:errchkjson // marshalling a map[string]string cannot fail
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/token", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -116,7 +116,7 @@ func TestOAuth2AuthorizeEndpoint(t *testing.T) {
 		e, err := setupTestEnv()
 		require.NoError(t, err)
 
-		token, err := auth.NewUserJWTAuthtoken(&testuser1, "test-session-id")
+		token, err := auth.NewUserJWTAuthtoken(&testuser1, testSessionID(&testuser1))
 		require.NoError(t, err)
 
 		body := authorizeRequestBody("code", "vikunja", "vikunja-flutter://callback", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "S256", "teststate")
@@ -136,7 +136,7 @@ func TestOAuth2AuthorizeEndpoint(t *testing.T) {
 		e, err := setupTestEnv()
 		require.NoError(t, err)
 
-		token, err := auth.NewUserJWTAuthtoken(&testuser1, "test-session-id")
+		token, err := auth.NewUserJWTAuthtoken(&testuser1, testSessionID(&testuser1))
 		require.NoError(t, err)
 
 		body := authorizeRequestBody("code", "vikunja", "https://evil.com/callback", "test", "S256", "")
@@ -148,7 +148,7 @@ func TestOAuth2AuthorizeEndpoint(t *testing.T) {
 		e, err := setupTestEnv()
 		require.NoError(t, err)
 
-		token, err := auth.NewUserJWTAuthtoken(&testuser1, "test-session-id")
+		token, err := auth.NewUserJWTAuthtoken(&testuser1, testSessionID(&testuser1))
 		require.NoError(t, err)
 
 		body := authorizeRequestBody("code", "vikunja", "vikunja-flutter://callback", "", "", "")
@@ -199,7 +199,7 @@ func TestOAuth2AuthorizeEndpoint(t *testing.T) {
 func getAuthorizationCode(t *testing.T, e http.Handler, codeChallenge, state string) string {
 	t.Helper()
 
-	token, err := auth.NewUserJWTAuthtoken(&testuser1, "test-session-id")
+	token, err := auth.NewUserJWTAuthtoken(&testuser1, testSessionID(&testuser1))
 	require.NoError(t, err)
 
 	body := authorizeRequestBody("code", "vikunja", "vikunja-flutter://callback", codeChallenge, "S256", state)

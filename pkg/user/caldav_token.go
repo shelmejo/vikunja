@@ -20,12 +20,33 @@ import (
 	"code.vikunja.io/api/pkg/db"
 
 	"xorm.io/xorm"
+	"xorm.io/xorm/schemas"
 )
 
+const maxCaldavTokens = 20
+
 func GenerateNewCaldavToken(u *User) (token *Token, err error) {
-	s := db.NewSession()
+	s, err := db.NewWriteSession()
+	if err != nil {
+		return nil, err
+	}
 	defer s.Close()
 
+	// Serialize concurrent issuances for this user before counting.
+	lock := s.Where("id = ?", u.ID)
+	if db.Type() != schemas.SQLITE {
+		lock = lock.ForUpdate()
+	}
+	if _, err = lock.Get(&User{}); err != nil {
+		return nil, err
+	}
+	count, err := s.Where("kind = ? AND user_id = ?", TokenCaldavAuth, u.ID).Count(&Token{})
+	if err != nil {
+		return nil, err
+	}
+	if count >= maxCaldavTokens {
+		return nil, ErrCaldavTokenLimit{}
+	}
 	token, err = generateHashedToken(s, u, TokenCaldavAuth)
 	if err != nil {
 		_ = s.Rollback()
@@ -46,6 +67,20 @@ func GetCaldavTokens(u *User) (tokens []*Token, err error) {
 	return getTokensForKind(s, u, TokenCaldavAuth)
 }
 
+// GetCaldavTokensPage returns one 1-based page of the user's CalDAV tokens, oldest first, and their total count.
+func GetCaldavTokensPage(u *User, page, perPage int) (tokens []*Token, total int64, err error) {
+	s := db.NewSession()
+	defer s.Close()
+
+	tokens = []*Token{}
+	total, err = s.
+		Where("kind = ? AND user_id = ?", TokenCaldavAuth, u.ID).
+		OrderBy("id ASC").
+		Limit(perPage, (page-1)*perPage).
+		FindAndCount(&tokens)
+	return
+}
+
 // GetCaldavTokensWithSession is like GetCaldavTokens but uses an existing
 // database session instead of creating a new one. This avoids nested sessions
 // which cause deadlocks with SQLite's single-writer model.
@@ -64,4 +99,9 @@ func DeleteCaldavTokenByID(u *User, id int64) error {
 	}
 
 	return s.Commit()
+}
+
+func CaldavTokensForLogin(s *xorm.Session, u *User) (tokens []*Token, err error) {
+	err = s.Where("kind = ? AND user_id = ?", TokenCaldavAuth, u.ID).Desc("id").Limit(maxCaldavTokens).Find(&tokens)
+	return
 }

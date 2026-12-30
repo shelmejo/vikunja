@@ -1,6 +1,9 @@
+import {assert} from 'vitest'
+import {queryClient} from '@/client/queryClient'
+import {accountKeys} from '@/client/queries/account'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 
-import {parseTaskText, PrefixMode} from '.'
+import {cleanupItemText, parseTaskText, PrefixMode} from '.'
 import type {ParsedTaskText} from '.'
 import {parseDate} from './dateParser'
 import {calculateDayInterval} from '@/helpers/time/calculateDayInterval'
@@ -10,20 +13,21 @@ import type {IRepeatAfter} from '@/types/IRepeatAfter'
 import {setActivePinia, createPinia} from 'pinia'
 import {useAuthStore} from '@/stores/auth'
 
-function setDefaultDueTime(defaultDueTime?: string) {
+function setDefaultDueTime(default_due_time?: string) {
 	const authStore = useAuthStore()
-	authStore.setUserSettings({
+	queryClient.setQueryData(accountKeys.user(0), {settings: {
 		...authStore.settings,
-		frontendSettings: {
-			...authStore.settings.frontendSettings,
-			defaultDueTime,
+		frontend_settings: {
+			...authStore.settings.frontend_settings,
+			default_due_time,
 		},
-	})
+	}})
 }
 
 describe('Parse Task Text', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
+		queryClient.clear()
 		setActivePinia(createPinia())
 		useAuthStore()
 	})
@@ -41,6 +45,42 @@ describe('Parse Task Text', () => {
 		expect(result.date).not.toBeNull()
 		expect(result.date?.getHours()).toBe(14)
 		expect(result.date?.getMinutes()).toBe(30)
+	})
+
+	it.each([
+		'Epic test task 2026-10-13',
+		'Epic test task 13.10.2026',
+		'Epic test task oct 13',
+		'Epic test task friday',
+		'Epic test task 17th',
+	])('uses the configured default due time for date-only text "%s"', text => {
+		setDefaultDueTime('23:59')
+		vi.setSystemTime(new Date(2026, 7, 4, 9, 15))
+
+		const result = parseDate(text)
+
+		expect(result.date).not.toBeNull()
+		expect(result.date?.getHours()).toBe(23)
+		expect(result.date?.getMinutes()).toBe(59)
+	})
+
+	it('prefers an explicit time over the configured default due time', () => {
+		setDefaultDueTime('23:59')
+		vi.setSystemTime(new Date(2026, 7, 4, 9, 15))
+
+		const result = parseDate('Epic test task 2026-10-13 at 15:00')
+
+		expect(result.date?.getHours()).toBe(15)
+		expect(result.date?.getMinutes()).toBe(0)
+	})
+
+	it('keeps midnight for explicit dates when no default due time is configured', () => {
+		vi.setSystemTime(new Date(2026, 7, 4, 9, 15))
+
+		const result = parseDate('Epic test task 2026-10-13')
+
+		expect(result.date?.getHours()).toBe(0)
+		expect(result.date?.getMinutes()).toBe(0)
 	})
 
 	it('falls back to the existing default due time when no user value is configured', () => {
@@ -153,6 +193,20 @@ describe('Parse Task Text', () => {
 
 			expect(result.text).toBe('Lorem Ipsum')
 			expect(result.date).toBeNull()
+		})
+		it('should not match a date word inside a longer word', () => {
+			for (const text of ['Plan trip next weekend', 'Read todays news', 'Review tomorrows agenda', 'Budget for next months', 'Fix tonights build']) {
+				const result = parseTaskText(text)
+
+				expect(result.text).toBe(text)
+				expect(result.date).toBeNull()
+			}
+		})
+		it('should still match a date word followed by punctuation', () => {
+			const result = parseTaskText('Call mom today, then gym')
+
+			const now = new Date()
+			expect(result?.date?.getDate()).toBe(now.getDate())
 		})
 		it('should ignore casing', () => {
 			const result = parseTaskText('Lorem Ipsum ToDay')
@@ -361,6 +415,15 @@ describe('Parse Task Text', () => {
 			expect(`${result?.date?.getFullYear()}-${result?.date?.getMonth()}-${result?.date?.getDate()}`).toBe(`${nextThursday.getFullYear()}-${nextThursday.getMonth()}-${nextThursday.getDate()}`)
 			expect(`${result?.date?.getHours()}:${result?.date?.getMinutes()}`).toBe('14:0')
 		})
+		it.each([
+			{input: 'Mike 17th *shopping', text: 'Mike', labels: ['shopping'], priority: null, date: new Date(2026, 10, 17)},
+			{input: 'Romeo 17th !3', text: 'Romeo', labels: [], priority: 3, date: new Date(2026, 10, 17)},
+			{input: 'Haircut Dec 20th !3', text: 'Haircut', labels: [], priority: 3, date: new Date(2026, 11, 20)},
+		])('parses the ordinal before a label or priority in "$input"', ({input, ...expected}) => {
+			vi.setSystemTime(new Date(2026, 10, 12))
+
+			expect(parseTaskText(input)).toMatchObject(expected)
+		})
 		it('should recognize dates of the month in the past but next month', () => {
 			const time = new Date(2022, 0, 15)
 			vi.setSystemTime(time)
@@ -480,6 +543,34 @@ describe('Parse Task Text', () => {
 
 				expect(result.text).toBe('The 1.2 formula')
 				expect(result.date).toBeNull()
+			})
+		})
+		describe('Should not parse dates which are part of a date range', () => {
+			const cases = [
+				'31.12.2026 - 01.01.2027 Happy new year',
+				'Happy new year 31.12.2026 - 01.01.2027',
+				'31.12.2026 – 01.01.2027 Happy new year',
+				'12/31/2026 - 01/01/2027 Happy new year',
+				'2026-12-31 - 2027-01-01 Happy new year',
+				'31.12 - 01.01 Happy new year',
+			]
+
+			cases.forEach(c => {
+				it(`should not parse a date from '${c}'`, () => {
+					const result = parseTaskText(c)
+
+					expect(result.text).toBe(c)
+					expect(result.date).toBeNull()
+				})
+			})
+
+			it('should still parse a date after a dash which is not a range', () => {
+				const result = parseTaskText('Meeting - 31.12.2026')
+
+				expect(result.text).toBe('Meeting -')
+				expect(result.date?.getFullYear()).toBe(2026)
+				expect(result.date?.getMonth()).toBe(11)
+				expect(result.date?.getDate()).toBe(31)
 			})
 		})
 		describe('Should still parse dates at text boundaries', () => {
@@ -703,7 +794,8 @@ describe('Parse Task Text', () => {
 						return
 					}
 
-					expect(`${date?.getFullYear()}-${date?.getMonth() + 1}-${date?.getDate()}`).toBe(cases[c])
+					assert.isNotNull(date)
+					expect(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`).toBe(cases[c])
 					expect(text.trim()).toBe('Lorem Ipsum')
 				}
 				
@@ -742,6 +834,16 @@ describe('Parse Task Text', () => {
 				'in 4 weeks': '2021-7-22 12:0',
 				'in 1 month': '2021-7-24 12:0',
 				'in 3 months': '2021-9-24 12:0',
+				'in 30 minutes': '2021-6-24 12:30',
+				'in 1 year': '2022-6-24 12:0',
+				'in two weeks': '2021-7-8 12:0',
+				'in Two Weeks': '2021-7-8 12:0',
+				'in three days': '2021-6-27 12:0',
+				'in twelve months': '2022-6-24 12:0',
+				'in a week': '2021-7-1 12:0',
+				'in an hour': '2021-6-24 13:0',
+				'in a year': '2022-6-24 12:0',
+				'Something in two days at 10:00': '2021-6-26 10:0',
 				'Something in 5 days at 10:00': '2021-6-29 10:0',
 				'Something 17th at 10:00': '2021-7-17 10:0',
 				'Something sep 17 at 10:00': '2021-9-17 10:0',
@@ -766,13 +868,15 @@ describe('Parse Task Text', () => {
 						return
 					}
 
-					expect(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`).toBe(cases[c])
+					assert.isNotNull(date)
+				expect(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`).toBe(cases[c])
 				})
 			}
 
 			it('should replace the text in title case', () => {
 				const {date, newText} = parseDate('Some task Mar 8th', now)
 
+				assert.isNotNull(date)
 				expect(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`).toBe('2021-3-8 12:0')
 				expect(newText).toBe('Some task')
 			})
@@ -780,8 +884,22 @@ describe('Parse Task Text', () => {
 			it('should replace the text in lowercase', () => {
 				const {date, newText} = parseDate('Some task mar 8th', now)
 
+				assert.isNotNull(date)
 				expect(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`).toBe('2021-3-8 12:0')
 				expect(newText).toBe('Some task')
+			})
+
+			it('should remove a spelled out relative date from the text', () => {
+				const {date, newText} = parseDate('Call mom in two weeks', now)
+
+				assert.isNotNull(date)
+				expect(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`).toBe('2021-7-8')
+				expect(newText).toBe('Call mom')
+			})
+
+			it('should not parse a relative date from inside a word', () => {
+				expect(parseDate('Meet in a weekend', now).date).toBeNull()
+				expect(parseDate('Check plugin 2 days', now).date).toBeNull()
 			})
 		})
 	})
@@ -845,6 +963,24 @@ describe('Parse Task Text', () => {
 			expect(result.text).toBe('a')
 			expect(result.labels).toHaveLength(1)
 			expect(result.labels[0]).toBe('a (a)')
+		})
+		it('should not cut a label that starts with another label out of the text', () => {
+			const result = parseTaskText('Plan *work *workshop')
+
+			expect(result.text).toBe('Plan')
+			expect(result.labels).toEqual(['work', 'workshop'])
+		})
+		it('should not cut a label that starts with another label at the end of the text', () => {
+			const result = parseTaskText('Plan *work tasks *workshop')
+
+			expect(result.text).toBe('Plan tasks')
+			expect(result.labels).toEqual(['work', 'workshop'])
+		})
+	})
+
+	describe('cleanupItemText', () => {
+		it('should not cut an assignee that starts with another assignee out of the text', () => {
+			expect(cleanupItemText('Ask @john @johnny', ['john', 'johnny'], '@').trim()).toBe('Ask')
 		})
 	})
 
@@ -1026,6 +1162,25 @@ describe('Parse Task Text', () => {
 			})
 		}
 
+		const capitalizedCases = {
+			'Weekly': {type: 'weeks', amount: 1},
+			'Daily': {type: 'days', amount: 1},
+			'Every Day': {type: 'days', amount: 1},
+			'every Month': {type: 'months', amount: 1},
+			'Every Two Weeks': {type: 'weeks', amount: 2},
+			'EVERY 3 YEARS': {type: 'years', amount: 3},
+		} as Record<string, IRepeatAfter>
+
+		for (const c of Object.keys(capitalizedCases)) {
+			it(`should parse ${c} regardless of case as every ${capitalizedCases[c].amount} ${capitalizedCases[c].type}`, () => {
+				const result = parseTaskText(`Lorem Ipsum ${c}`)
+
+				expect(result.text).toBe('Lorem Ipsum')
+				expect(result?.repeats?.type).toBe(capitalizedCases[c].type)
+				expect(result?.repeats?.amount).toBe(capitalizedCases[c].amount)
+			})
+		}
+
 		const wordCases = [
 			'annually',
 			'biannually',
@@ -1045,6 +1200,22 @@ describe('Parse Task Text', () => {
 				expect(result.text).toBe(`Lorem Ipsum word${c}notword`)
 				expect(result?.repeats).toBeNull()
 			})
+		})
+
+		it('should remove the matched recurring period, not an earlier word starting with it', () => {
+			const result = parseTaskText('Update weekly-report weekly')
+
+			expect(result.text).toBe('Update weekly-report')
+			expect(result?.repeats?.type).toBe('weeks')
+			expect(result?.repeats?.amount).toBe(1)
+		})
+
+		it('should remove the matched "every" period, not an earlier one inside a word', () => {
+			const result = parseTaskText('Check every day-planner every day')
+
+			expect(result.text).toBe('Check every day-planner')
+			expect(result?.repeats?.type).toBe('days')
+			expect(result?.repeats?.amount).toBe(1)
 		})
 	})
 })

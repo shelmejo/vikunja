@@ -2,7 +2,7 @@
 	<aside
 		:class="{'is-active': baseStore.menuActive, 'is-resizing': isResizing}"
 		class="menu-container"
-		:style="{'--sidebar-width': sidebarWidth}"
+		:style="{'--sidebar-width': sidebarWidthStyle}"
 	>
 		<nav
 			class="menu top-menu"
@@ -82,11 +82,22 @@
 						{{ $t('timeTracking.title') }}
 					</RouterLink>
 				</li>
+				<li>
+					<RouterLink
+						:to="{ name: 'trash'}"
+						:class="{'router-link-exact-active': $route.name === 'trash.tasks' || $route.name === 'trash.projects'}"
+					>
+						<span class="menu-item-icon icon">
+							<Icon icon="trash-alt" />
+						</span>
+						{{ $t('trash.title') }}
+					</RouterLink>
+				</li>
 			</menu>
 		</nav>
 
 		<Loading
-			v-if="projectStore.isLoading"
+			v-if="projectList.isLoading"
 			variant="small"
 		/>
 		<template v-else>
@@ -149,25 +160,23 @@ import Logo from '@/components/home/Logo.vue'
 import Loading from '@/components/misc/Loading.vue'
 
 import {useBaseStore} from '@/stores/base'
-import {useProjectStore} from '@/stores/projects'
+import {useProjects} from '@/composables/useProjects'
 import {useConfigStore} from '@/stores/config'
 import {PRO_FEATURE} from '@/constants/proFeatures'
 import ProjectsNavigation from '@/components/home/ProjectsNavigation.vue'
-import type {IProject} from '@/modelTypes/IProject'
 import {useSidebarResize} from '@/composables/useSidebarResize'
 
 const baseStore = useBaseStore()
-const projectStore = useProjectStore()
+const projectList = useProjects()
 const configStore = useConfigStore()
 
 const timeTrackingEnabled = computed(() => configStore.isProFeatureEnabled(PRO_FEATURE.TIME_TRACKING))
 
-const {sidebarWidth, isResizing, startResize, isMobile} = useSidebarResize()
+const {sidebarWidthStyle, isResizing, startResize, isMobile} = useSidebarResize()
 
-// Cast readonly arrays to mutable type - the arrays are not actually mutated by the component
-const projects = computed(() => projectStore.notArchivedRootProjects as IProject[])
-const favoriteProjects = computed(() => projectStore.favoriteProjects as IProject[])
-const savedFilterProjects = computed(() => projectStore.savedFilterProjects as IProject[])
+const projects = computed(() => projectList.notArchivedRootProjects)
+const favoriteProjects = computed(() => projectList.favoriteProjects)
+const savedFilterProjects = computed(() => projectList.savedFilterProjects)
 </script>
 
 <style lang="scss" scoped>

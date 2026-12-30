@@ -3,7 +3,7 @@ import {createPinia, setActivePinia} from 'pinia'
 import {ref} from 'vue'
 import {Editor} from '@tiptap/core'
 import {Fragment, Slice} from '@tiptap/pm/model'
-import {createEditorExtensions, type EditorExtensionDeps} from './editorExtensions'
+import {createEditorExtensions, parseEditorHTML, type EditorExtensionDeps} from './editorExtensions'
 
 const TASK_URL = 'http://localhost:3000/tasks/123'
 
@@ -19,8 +19,6 @@ const stubDeps: EditorExtensionDeps = {
 	getEditor: () => undefined,
 	uploadCallback: undefined,
 	uploadAndInsertFiles: () => {},
-	loadedAttachments: ref({}),
-	attachmentService: {} as never,
 }
 
 // pasteText() leaves clipboardData empty, which the markdown paste handler bails
@@ -61,12 +59,20 @@ describe('TaskLink extension', () => {
 		editor.destroy()
 	})
 
-	it('serializes back to the same plain anchor', () => {
+	it('serializes a plain anchor with the safe rel', () => {
 		const html = `<p><a href="${TASK_URL}">${TASK_URL}</a></p>`
 		const editor = createEditor(html)
 
-		expect(editor.getHTML()).toBe(html)
+		expect(editor.getHTML()).toBe(html.replace('<a ', '<a rel="noopener noreferrer nofollow" '))
 
+		editor.destroy()
+	})
+
+	it.each([TASK_URL, 'https://other.example.com/'])('normalizes stored rel for %s', href => {
+		const editor = createEditor()
+		const html = `<p><a target="_blank" rel="opener" href="${href}">${href}</a></p>`
+		editor.commands.setContent(parseEditorHTML(editor, html), {emitUpdate: false})
+		expect(editor.getHTML()).toBe(html.replace('opener', 'noopener noreferrer nofollow'))
 		editor.destroy()
 	})
 

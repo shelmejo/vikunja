@@ -38,7 +38,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Check provenance downgrades
-        uses: danielroe/provenance-action@71d3c6058c4117d9eae659ccc0055f305c938913 # main
+        uses: danielroe/provenance-action@07826d751fe1e66d8cc8efd7d523fc14c9e7c2f2 # main
         with:
           workspace-path: ${{ matrix.directory }}
           fail-on-provenance-change: true

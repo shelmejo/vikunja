@@ -20,17 +20,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"io/fs"
 	"os"
 	"strconv"
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/log"
-
 	"code.vikunja.io/api/pkg/web"
-	"github.com/c2h5oh/datasize"
+
 	"github.com/gabriel-vasile/mimetype"
 	"xorm.io/xorm"
 )
@@ -68,7 +68,14 @@ func DeleteBlob(id int64) error {
 // LoadFileByID returns a file by its ID
 func (f *File) LoadFileByID() (err error) {
 	f.File, err = storage.Open(f.fileID())
-	return
+	if err != nil {
+		// A db row without its blob is a broken install, not a server error.
+		if errors.Is(err, fs.ErrNotExist) {
+			return ErrFileDoesNotExist{FileID: f.ID}
+		}
+		return fmt.Errorf("failed to open file %d: %w", f.ID, err)
+	}
+	return nil
 }
 
 // LoadFileMetaByID loads the file metadata using the caller's session — an engine
@@ -152,14 +159,7 @@ func CreateWithMimeAndSession(s *xorm.Session, f io.ReadSeeker, realname string,
 	}
 
 	if checkFileSizeLimit {
-		// Overflow-safe: exabyte-range configs would wrap uint64.
-		maxMB := config.GetMaxFileSizeInMBytes()
-		var maxBytes uint64
-		if maxMB > math.MaxUint64/uint64(datasize.MB) {
-			maxBytes = math.MaxUint64
-		} else {
-			maxBytes = maxMB * uint64(datasize.MB)
-		}
+		maxBytes := config.GetMaxFileSizeInBytes()
 		if measured > maxBytes {
 			return nil, ErrFileIsTooLarge{Size: measured}
 		}
@@ -186,12 +186,35 @@ func CreateWithMimeAndSession(s *xorm.Session, f io.ReadSeeker, realname string,
 
 	// Save the file to storage with its new ID as path
 	err = file.Save(f)
-	return
+	if err != nil {
+		// Callers may still commit the session, which would persist a blobless row.
+		if _, delErr := s.Where("id = ?", file.ID).Delete(&File{}); delErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to remove file row after save error: %w", delErr))
+		}
+		return nil, err
+	}
+	return file, nil
 }
 
 // Delete removes a file from the DB and the file system.
 // The caller is responsible for committing or rolling back the session.
-func (f *File) Delete(s *xorm.Session) (err error) {
+func (f *File) Delete(s *xorm.Session) error {
+	if err := f.deleteRow(s); err != nil {
+		return err
+	}
+	return f.removeBlob()
+}
+
+// The blob goes in events.DispatchPending(s), so a rolled back session keeps it.
+func (f *File) DeleteOnCommit(s *xorm.Session) error {
+	if err := f.deleteRow(s); err != nil {
+		return err
+	}
+	events.OnCommit(s, f.removeBlob)
+	return nil
+}
+
+func (f *File) deleteRow(s *xorm.Session) error {
 	deleted, err := s.Where("id = ?", f.ID).Delete(&File{})
 	if err != nil {
 		return err
@@ -199,8 +222,13 @@ func (f *File) Delete(s *xorm.Session) (err error) {
 	if deleted == 0 {
 		return ErrFileDoesNotExist{FileID: f.ID}
 	}
+	return nil
+}
 
-	err = storage.Remove(f.fileID())
+func (f *File) removeBlob() error {
+	err := storage.Remove(f.fileID())
+	// After the file, so SavePreview catches a preview stored in between.
+	f.removePreviews()
 	if err != nil {
 		var perr *os.PathError
 		if errors.As(err, &perr) {

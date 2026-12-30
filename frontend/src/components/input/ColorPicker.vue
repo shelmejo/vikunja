@@ -10,12 +10,14 @@
 		
 		<div class="picker">
 			<input
-				v-model="color"
+				:value="color"
 				class="picker__input"
 				type="color"
 				:list="colorListID"
 				:class="{'is-empty': isEmpty}"
 				:aria-label="$t('input.projectColor')"
+				@input="onInput"
+				@change="emit('change', color)"
 			>
 			<svg
 				v-show="isEmpty"
@@ -54,7 +56,7 @@
 		</div>
 
 		<XButton
-			v-if="!isEmpty"
+			v-if="resettable && !isEmpty"
 			:disabled="isEmpty"
 			class="is-small mis-2"
 			:shadow="false"
@@ -71,15 +73,28 @@ import {computed, ref, watch} from 'vue'
 import {createRandomID} from '@/helpers/randomId'
 import XButton from '@/components/input/Button.vue'
 
+const {resettable = true} = defineProps<{
+	resettable?: boolean,
+}>()
+
+// update:modelValue follows every step of a drag in the native picker,
+// change fires once the user has picked a color
+const emit = defineEmits<{
+	change: [color: string],
+}>()
+
 const model = defineModel<string>({ required: true })
 
+// Okabe-Ito based (plus brand blue/purple): survives red-green colorblindness.
 const DEFAULT_COLORS = [
 	'#1973ff',
 	'#7F23FF',
-	'#ff4136',
-	'#ff851b',
-	'#ffeb10',
-	'#00db60',
+	'#D55E00',
+	'#E69F00',
+	'#F0E442',
+	'#009E73',
+	'#56B4E9',
+	'#CC79A7',
 ]
 
 const color = ref('')
@@ -103,9 +118,13 @@ watch(
 	{immediate: true},
 )
 
-watch(color, () => update())
-
 const isEmpty = computed(() => color.value === '')
+
+// Not a watcher on color: that would echo parent model changes back as updates (#4156)
+function onInput(e: Event) {
+	color.value = (e.target as HTMLInputElement).value
+	update()
+}
 
 function update(force = false) {
 	if(isEmpty.value && !force) {
@@ -120,6 +139,7 @@ function reset() {
 	//  Not sure if verte is capable of this - it does not show the change when setting this.color = ''
 	color.value = ''
 	update(true)
+	emit('change', '')
 }
 </script>
 

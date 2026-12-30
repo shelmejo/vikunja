@@ -1,33 +1,59 @@
 <script lang="ts" setup>
-import {ref, watch} from 'vue'
+import {computed, nextTick, ref, watch, type ComponentPublicInstance} from 'vue'
 
-import type {IWebhook} from '@/modelTypes/IWebhook'
-import WebhookModel from '@/models/webhook'
+import type {Webhook, WebhookWritable} from '@/client/generated'
+import {useQuery} from '@tanstack/vue-query'
+import {
+	webhooksQuery,
+	webhookEventsQuery,
+	useCreateWebhookMutation,
+	useDeleteWebhookMutation,
+	useEnableWebhookMutation,
+	type WebhookScope,
+} from '@/client/queries/webhooks'
+import {useClampedPage} from '@/composables/useClampedPage'
 import BaseButton from '@/components/base/BaseButton.vue'
 import FancyCheckbox from '@/components/input/FancyCheckbox.vue'
 import FormField from '@/components/input/FormField.vue'
 import FormInput from '@/components/input/FormInput.vue'
 import Expandable from '@/components/base/Expandable.vue'
 import User from '@/components/misc/User.vue'
+import PaginationEmit from '@/components/misc/PaginationEmit.vue'
 import {formatDateShort} from '@/helpers/time/formatDate'
 import {isValidHttpUrl} from '@/helpers/isValidHttpUrl'
+import {useDelayedLoading} from '@/composables/useDelayedLoading'
 
-const props = defineProps<{
-	webhooks: IWebhook[]
-	availableEvents: string[]
-	loading?: boolean
-}>()
-
-const emit = defineEmits<{
-	create: [webhook: IWebhook]
-	delete: [webhookId: number]
-}>()
+const props = defineProps<{scope: WebhookScope}>()
+const currentPage = ref(1)
+const {data: webhookData, isFetching, isPending, isPlaceholderData} = useQuery(computed(() => webhooksQuery(props.scope, currentPage.value)))
+const {data: eventData, isPending: isEventsPending} = useQuery(computed(() => webhookEventsQuery(props.scope.kind)))
+const isLoadingInitial = computed(() => isPending.value || isEventsPending.value)
+const showInitialLoader = useDelayedLoading(isLoadingInitial)
+const reloading = useDelayedLoading(isPlaceholderData)
+const webhooks = computed(() => webhookData.value?.items ?? [])
+// total, not items: a page emptied by a delete is [] until the page clamps.
+const hasWebhooks = computed(() => (webhookData.value?.total ?? 0) > 0)
+const totalPages = computed(() => webhookData.value?.total_pages ?? 0)
+useClampedPage(currentPage, {data: webhookData, isPlaceholderData})
+const availableEvents = computed(() => eventData.value ?? [])
+const createMutation = useCreateWebhookMutation()
+const deleteMutation = useDeleteWebhookMutation()
+const enableMutation = useEnableWebhookMutation()
+const loading = computed(() =>
+	isFetching.value
+	|| createMutation.isPending.value
+	|| deleteMutation.isPending.value
+	|| enableMutation.isPending.value,
+)
+function emptyDraft(): WebhookWritable & {target_url: string} {
+	return {target_url: '', secret: '', basic_auth_user: '', basic_auth_password: '', events: []}
+}
 
 defineOptions({name: 'WebhookManager'})
 
 const showNewForm = ref(false)
 const showBasicAuth = ref(false)
-const newWebhook = ref(new WebhookModel())
+const newWebhook = ref(emptyDraft())
 const newWebhookEvents = ref<Record<string, boolean>>({})
 
 function initEvents(events: string[]) {
@@ -36,7 +62,7 @@ function initEvents(events: string[]) {
 	)
 }
 
-watch(() => props.availableEvents, (events) => {
+watch(availableEvents, (events) => {
 	if (events) initEvents(events)
 }, {immediate: true})
 
@@ -46,7 +72,28 @@ const showDeleteModal = ref(false)
 const webhookIdToDelete = ref<number>()
 
 function validateTargetUrl() {
-	webhookTargetUrlValid.value = isValidHttpUrl(newWebhook.value.targetUrl)
+	webhookTargetUrlValid.value = isValidHttpUrl(newWebhook.value.target_url)
+}
+
+const eventGroups = computed(() => {
+	const groups: Record<string, string[]> = {}
+	for (const event of availableEvents.value) {
+		const group = event.split('.')[0]
+		groups[group] ??= []
+		groups[group].push(event)
+	}
+	return groups
+})
+
+function allSelected(events: string[]) {
+	return events.length > 0 && events.every(event => newWebhookEvents.value[event])
+}
+
+function setEventsSelected(events: string[], selected: boolean) {
+	for (const event of events) {
+		newWebhookEvents.value[event] = selected
+	}
+	validateSelectedEvents()
 }
 
 function getSelectedEventsArray() {
@@ -60,7 +107,7 @@ function validateSelectedEvents() {
 	selectedEventsValid.value = events.length > 0
 }
 
-function create() {
+async function create() {
 	validateTargetUrl()
 	if (!webhookTargetUrlValid.value) {
 		return
@@ -74,9 +121,13 @@ function create() {
 		return
 	}
 
-	emit('create', newWebhook.value)
-	newWebhook.value = new WebhookModel()
-	initEvents(props.availableEvents)
+	try {
+		await createMutation.mutateAsync({scope: props.scope, body: newWebhook.value})
+	} catch {
+		return
+	}
+	newWebhook.value = emptyDraft()
+	initEvents(availableEvents.value)
 	showNewForm.value = false
 }
 
@@ -85,18 +136,45 @@ function confirmDelete(webhookId: number) {
 	showDeleteModal.value = true
 }
 
+const deleteButtons = new Map<number, HTMLElement>()
+
+function setDeleteButton(id: number | undefined, el: Element | ComponentPublicInstance | null) {
+	if (!id) return
+	const element = (el as ComponentPublicInstance | null)?.$el
+	if (element) {
+		deleteButtons.set(id, element)
+	} else {
+		deleteButtons.delete(id)
+	}
+}
+
+async function enable(webhook: Webhook) {
+	if (!webhook.id) return
+	try {
+		await enableMutation.mutateAsync({scope: props.scope, id: webhook.id})
+	} catch {
+		return
+	}
+	await nextTick()
+	deleteButtons.get(webhook.id)?.focus()
+}
+
 function doDelete() {
 	if (webhookIdToDelete.value) {
-		emit('delete', webhookIdToDelete.value)
+		deleteMutation.mutate({scope: props.scope, id: webhookIdToDelete.value})
 	}
+	webhookIdToDelete.value = undefined
 	showDeleteModal.value = false
 }
 </script>
 
 <template>
-	<div>
+	<div
+		class="loader-container"
+		:class="{'is-loading': showInitialLoader || reloading}"
+	>
 		<XButton
-			v-if="!(webhooks?.length === 0 || showNewForm)"
+			v-if="hasWebhooks && !showNewForm"
 			icon="plus"
 			class="mbe-4"
 			@click="showNewForm = true"
@@ -105,12 +183,12 @@ function doDelete() {
 		</XButton>
 
 		<div
-			v-if="webhooks?.length === 0 || showNewForm"
+			v-if="!isLoadingInitial && (!hasWebhooks || showNewForm)"
 			class="p-4"
 		>
 			<FormField
 				id="targetUrl"
-				v-model="newWebhook.targetUrl"
+				v-model="newWebhook.target_url"
 				:label="$t('project.webhooks.targetUrl')"
 				required
 				:placeholder="$t('project.webhooks.targetUrl')"
@@ -145,7 +223,7 @@ function doDelete() {
 					<template #default="{id}">
 						<FormInput
 							:id="id"
-							v-model="newWebhook.basicAuthUser"
+							v-model="newWebhook.basic_auth_user"
 						/>
 					</template>
 				</FormField>
@@ -153,7 +231,7 @@ function doDelete() {
 					<template #default="{id}">
 						<FormInput
 							:id="id"
-							v-model="newWebhook.basicAuthPassword"
+							v-model="newWebhook.basic_auth_password"
 						/>
 					</template>
 				</FormField>
@@ -170,14 +248,36 @@ function doDelete() {
 				</p>
 				<div class="control">
 					<FancyCheckbox
-						v-for="event in availableEvents"
-						:key="event"
-						v-model="newWebhookEvents[event]"
-						class="available-events-check"
-						@update:modelValue="validateSelectedEvents"
+						:model-value="allSelected(availableEvents)"
+						class="webhook-events-select-all has-text-weight-bold"
+						@update:modelValue="checked => setEventsSelected(availableEvents, checked)"
 					>
-						{{ event }}
+						{{ $t('project.webhooks.selectAllEvents') }}
 					</FancyCheckbox>
+					<div
+						v-for="(events, group) in eventGroups"
+						:key="group"
+						class="webhook-events-group"
+					>
+						<FancyCheckbox
+							:model-value="allSelected(events)"
+							class="webhook-events-group-toggle is-capitalized has-text-weight-bold"
+							@update:modelValue="checked => setEventsSelected(events, checked)"
+						>
+							{{ group }}
+						</FancyCheckbox>
+						<div class="mis-4">
+							<FancyCheckbox
+								v-for="event in events"
+								:key="event"
+								v-model="newWebhookEvents[event]"
+								class="available-events-check"
+								@update:modelValue="validateSelectedEvents"
+							>
+								{{ event }}
+							</FancyCheckbox>
+						</div>
+					</div>
 				</div>
 				<p
 					v-if="!selectedEventsValid"
@@ -188,6 +288,7 @@ function doDelete() {
 			</div>
 			<XButton
 				icon="plus"
+				:loading="loading"
 				@click="create"
 			>
 				{{ $t('project.webhooks.create') }}
@@ -195,7 +296,7 @@ function doDelete() {
 		</div>
 
 		<table
-			v-if="webhooks?.length > 0"
+			v-if="webhooks.length > 0"
 			class="table has-actions is-striped is-hoverable is-fullwidth"
 		>
 			<thead>
@@ -203,7 +304,7 @@ function doDelete() {
 					<th>{{ $t('project.webhooks.targetUrl') }}</th>
 					<th>{{ $t('project.webhooks.events') }}</th>
 					<th>{{ $t('misc.created') }}</th>
-					<th>{{ $t('misc.createdBy') }}</th>
+					<th>{{ $t('misc.owner') }}</th>
 					<th />
 				</tr>
 			</thead>
@@ -213,28 +314,47 @@ function doDelete() {
 					:key="w.id"
 				>
 					<td class="webhook-target-url">
-						{{ w.targetUrl }}
+						{{ w.target_url }}
+						<template v-if="w.is_enabled === false">
+							<p class="help">
+								{{ $t('project.webhooks.disabledWarning') }}
+							</p>
+							<XButton
+								class="enable-webhook"
+								icon="play"
+								:loading="enableMutation.isPending.value"
+								@click="enable(w)"
+							>
+								{{ $t('project.webhooks.enable') }}
+							</XButton>
+						</template>
 					</td>
-					<td>{{ w.events.join(', ') }}</td>
+					<td>{{ (w.events ?? []).join(', ') }}</td>
 					<td>{{ formatDateShort(w.created) }}</td>
 					<td>
 						<User
 							:avatar-size="25"
-							:user="w.createdBy"
+							:user="w.owner ?? {}"
 						/>
 					</td>
 
 					<td class="actions">
 						<XButton
+							:ref="el => setDeleteButton(w.id, el)"
 							danger
 							icon="trash-alt"
 							:aria-label="$t('project.webhooks.delete')"
-							@click="() => confirmDelete(w.id)"
+							@click="() => w.id && confirmDelete(w.id)"
 						/>
 					</td>
 				</tr>
 			</tbody>
 		</table>
+		<PaginationEmit
+			:total-pages="totalPages"
+			:current-page="currentPage"
+			@pageChanged="currentPage = $event"
+		/>
 
 		<Modal
 			:enabled="showDeleteModal"
@@ -262,5 +382,9 @@ function doDelete() {
 // width forces the whole table wider than its container.
 .webhook-target-url {
 	overflow-wrap: anywhere;
+}
+
+.enable-webhook {
+	margin-block-start: .5rem;
 }
 </style>

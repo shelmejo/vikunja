@@ -31,7 +31,7 @@ import (
 )
 
 func checkAPIToken(s *xorm.Session, username, token string) (*user.User, error) {
-	apiToken, u, err := models.ValidateTokenAndGetOwner(s, token)
+	apiToken, u, err := models.ValidateTokenAndGetOwner(s, token, true)
 	if err != nil {
 		return nil, err
 	}
@@ -121,20 +121,19 @@ func checkUserCaldavTokens(s *xorm.Session, login *user.Login) (*user.User, erro
 		return nil, nil
 	}
 
-	usr, err := user.GetUserByUsername(s, login.Username)
-	if user.IsErrUserDoesNotExist(err) || user.IsErrUserStatusError(err) {
+	usr, err := user.GetUserByUsernameForAuth(s, login.Username)
+	if user.IsErrUserDoesNotExist(err) || user.IsErrUserCannotAuthenticate(err) {
 		return nil, nil
 	}
 	if err != nil {
 		log.Errorf("Error while retrieving user for caldav auth: %v", err)
 		return nil, err
 	}
-	tokens, err := user.GetCaldavTokensWithSession(s, usr)
+	tokens, err := user.CaldavTokensForLogin(s, usr)
 	if err != nil {
 		log.Errorf("Error while getting tokens for caldav auth: %v", err)
 		return nil, err
 	}
-	// Looping over all tokens until we find one that matches
 	for _, token := range tokens {
 		err = bcrypt.CompareHashAndPassword([]byte(token.Token), []byte(login.Password))
 		if err != nil {

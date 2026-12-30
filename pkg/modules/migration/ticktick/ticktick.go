@@ -19,7 +19,7 @@ package ticktick
 import (
 	"bufio"
 	"bytes"
-	"encoding/csv"
+
 	"errors"
 	"io"
 	"sort"
@@ -27,7 +27,6 @@ import (
 	"strings"
 	"time"
 
-	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/migration"
 	"code.vikunja.io/api/pkg/user"
@@ -91,7 +90,7 @@ func (n *tickTickNumber) UnmarshalCSV(csv string) error {
 		// Deliberately ignore the parse error and fall back to 0 so a single
 		// malformed value does not abort the whole import.
 		*n = 0
-		return nil //nolint:nilerr
+		return nil //nolint:nilerr // malformed values deliberately fall back to 0
 	}
 	*n = tickTickNumber(parsed)
 	return nil
@@ -118,7 +117,7 @@ func (p *tickTickPriority) UnmarshalCSV(csv string) error {
 		// Deliberately ignore the parse error and fall back to 0 so a single
 		// malformed value does not abort the whole import.
 		*p = 0
-		return nil //nolint:nilerr
+		return nil //nolint:nilerr // malformed values deliberately fall back to 0
 	}
 	*p = tickTickPriority(parsed)
 	return nil
@@ -327,19 +326,12 @@ func newLineSkipDecoder(r io.Reader, linesToSkip int) (gocsv.SimpleDecoder, erro
 		linesFound++
 	}
 
-	// The CSV reader will properly handle any multiline quoted fields in the actual data
-	reader := csv.NewReader(br)
-
-	// Allow variable field counts and be lenient with parsing
-	reader.FieldsPerRecord = -1
-	reader.LazyQuotes = true
-	reader.TrimLeadingSpace = true
-	return boundedSimpleDecoder{inner: gocsv.NewSimpleDecoderFromCSVReader(reader)}, nil
+	return boundedSimpleDecoder{inner: migration.NewCSVReader(br, ',')}, nil
 }
 
 // boundedSimpleDecoder replaces gocsv's unbounded ReadAll path (GHSA-pqf9-h8g4-8gmh).
 type boundedSimpleDecoder struct {
-	inner   gocsv.SimpleDecoder
+	inner   *migration.CSVReader
 	maxRows int64
 }
 
@@ -347,17 +339,14 @@ func (d boundedSimpleDecoder) limit() int64 {
 	if d.maxRows > 0 {
 		return d.maxRows
 	}
-	if maxRows := config.MigrationMaxCSVRows.GetInt64(); maxRows > 0 {
-		return maxRows
-	}
-	return 100000
+	return migration.MaxCSVRows()
 }
 
 func (d boundedSimpleDecoder) GetCSVRows() ([][]string, error) {
 	// GetCSVRows includes the header row, which does not count against the limit.
 	rows := make([][]string, 0)
 	for int64(len(rows)) < d.limit()+1 {
-		record, err := d.inner.GetCSVRow()
+		record, err := d.inner.Read()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return rows, nil
@@ -366,7 +355,7 @@ func (d boundedSimpleDecoder) GetCSVRows() ([][]string, error) {
 		}
 		rows = append(rows, record)
 	}
-	if _, err := d.inner.GetCSVRow(); err == nil {
+	if _, err := d.inner.Read(); err == nil {
 		return nil, &migration.ErrImportRowLimitExceeded{MaxRows: d.limit()}
 	} else if !errors.Is(err, io.EOF) {
 		return nil, err
@@ -375,11 +364,7 @@ func (d boundedSimpleDecoder) GetCSVRows() ([][]string, error) {
 }
 
 func (d boundedSimpleDecoder) GetCSVRow() ([]string, error) {
-	record, err := d.inner.GetCSVRow()
-	if err != nil {
-		return nil, err
-	}
-	return record, nil
+	return d.inner.Read()
 }
 
 func linesToSkipBeforeHeader(file io.ReaderAt, size int64) (int, error) {
@@ -415,7 +400,6 @@ func linesToSkipBeforeHeader(file io.ReaderAt, size int64) (int, error) {
 // @Failure 500 {object} models.Message "Internal server error"
 // @Router /migration/ticktick/migrate [put]
 func (m *Migrator) Migrate(user *user.User, file io.ReaderAt, size int64) error {
-	// Check if file is empty
 	if size == 0 {
 		return &migration.ErrFileIsEmpty{}
 	}
@@ -433,18 +417,14 @@ func (m *Migrator) Migrate(user *user.User, file io.ReaderAt, size int64) error 
 	}
 
 	// Reset the reader position to start
-	_, err = fr.Seek(0, io.SeekStart)
-	if err != nil {
+	if _, err = fr.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 
-	// Check if the content looks like a CSV file
-	content := string(buf[:n])
-	if !isValidCSV(content) {
+	if !isValidCSV(string(buf[:n])) {
 		return &migration.ErrNotACSVFile{}
 	}
 
-	allTasks := []*tickTickTask{}
 	skip, err := linesToSkipBeforeHeader(file, size)
 	if err != nil {
 		return err
@@ -453,8 +433,9 @@ func (m *Migrator) Migrate(user *user.User, file io.ReaderAt, size int64) error 
 	if err != nil {
 		return err
 	}
-	err = gocsv.UnmarshalDecoder(decode, &allTasks)
-	if err != nil {
+
+	allTasks := []*tickTickTask{}
+	if err := gocsv.UnmarshalDecoder(decode, &allTasks); err != nil {
 		return err
 	}
 

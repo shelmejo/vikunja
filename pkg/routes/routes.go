@@ -54,9 +54,13 @@ package routes
 import (
 	"context"
 	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"code.vikunja.io/api/pkg/audit"
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/license"
 	"code.vikunja.io/api/pkg/log"
@@ -68,6 +72,7 @@ import (
 	backgroundHandler "code.vikunja.io/api/pkg/modules/background/handler"
 	"code.vikunja.io/api/pkg/modules/background/unsplash"
 	"code.vikunja.io/api/pkg/modules/background/upload"
+	mcpmodule "code.vikunja.io/api/pkg/modules/mcp"
 	"code.vikunja.io/api/pkg/modules/migration"
 	csvmigrator "code.vikunja.io/api/pkg/modules/migration/csv"
 	migrationHandler "code.vikunja.io/api/pkg/modules/migration/handler"
@@ -84,41 +89,71 @@ import (
 	"code.vikunja.io/api/pkg/routes/caldav"
 	"code.vikunja.io/api/pkg/routes/feeds"
 	vmiddleware "code.vikunja.io/api/pkg/routes/middleware"
+	"code.vikunja.io/api/pkg/utils"
 	"code.vikunja.io/api/pkg/version"
 	"code.vikunja.io/api/pkg/web/handler"
 	ws "code.vikunja.io/api/pkg/websocket"
 
 	"github.com/getsentry/sentry-go"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 )
 
-// matchCORSOrigin checks if an origin matches any of the allowed origin patterns.
+// matchCORSPattern checks if an origin matches any of the allowed origin patterns.
 // It supports wildcards in the port position (e.g., "http://127.0.0.1:*").
-func matchCORSOrigin(origin string, allowedOrigins []string) (string, bool, error) {
+// wildcardPort is true when the origin matched only through such a pattern.
+func matchCORSPattern(origin string, allowedOrigins []string) (matched, wildcardPort bool) {
 	for _, pattern := range allowedOrigins {
-		// Exact match
-		if origin == pattern {
-			return origin, true, nil
-		}
-		// Allow all
-		if pattern == "*" {
-			return origin, true, nil
+		// Exact match or allow all
+		if origin == pattern || pattern == "*" {
+			return true, false
 		}
 		// Handle wildcard port patterns like "http://127.0.0.1:*" or "http://localhost:*"
-		if strings.HasSuffix(pattern, ":*") {
-			prefix := strings.TrimSuffix(pattern, ":*")
-			// Check if the origin starts with the prefix and has a port after
-			if strings.HasPrefix(origin, prefix+":") {
-				return origin, true, nil
-			}
+		if prefix, ok := strings.CutSuffix(pattern, ":*"); ok &&
 			// Also match if origin has no port but pattern allows any port
-			if origin == prefix {
-				return origin, true, nil
-			}
+			(strings.HasPrefix(origin, prefix+":") || origin == prefix) {
+			wildcardPort = true
 		}
 	}
+	return wildcardPort, wildcardPort
+}
+
+func matchCORSOrigin(origin string, allowedOrigins []string) (string, bool, error) {
+	if matched, _ := matchCORSPattern(origin, allowedOrigins); matched {
+		return origin, true, nil
+	}
 	return "", false, nil
+}
+
+// refreshOriginGuard refuses the cookie refresh when the request Origin is
+// allowed only by a wildcard-port CORS pattern (the localhost defaults), so
+// another local web page can't use the refresh cookie. The instance's own
+// origin, service.publicurl and exact cors.origins entries pass.
+func refreshOriginGuard() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			origin := c.Request().Header.Get("Origin")
+			if origin == "" || !config.CorsEnable.GetBool() || origin == c.Scheme()+"://"+c.Request().Host {
+				return next(c)
+			}
+			if u, err := url.Parse(config.ServicePublicURL.GetString()); err == nil && u.Host != "" && origin == u.Scheme+"://"+u.Host {
+				return next(c)
+			}
+			if _, wildcardPort := matchCORSPattern(origin, config.CorsOrigins.GetStringSlice()); wildcardPort {
+				return &models.ErrNoRefreshToken{}
+			}
+			return next(c)
+		}
+	}
+}
+
+func corsOriginAllowed(origin string) bool {
+	if !config.CorsEnable.GetBool() {
+		return false
+	}
+	_, ok, err := matchCORSOrigin(origin, config.CorsOrigins.GetStringSlice())
+	return ok && err == nil
 }
 
 // NewEcho registers a new Echo instance
@@ -136,11 +171,12 @@ func NewEcho() *echo.Echo {
 		// is added. Our route setup creates multiple groups with the same prefix
 		// (e.g. rate-limit subgroups of /api/v1), which would panic as duplicates.
 		NoGroupAutoRegister404Routes: true,
+		JSONSerializer:               jsonSerializer{},
 	})
 
 	e.IPExtractor = newIPExtractor(config.ServiceIPExtractionMethod.GetString(), config.ServiceTrustedProxies.GetString())
 
-	e.Logger = log.NewEchoLogger(config.LogEnabled.GetBool(), config.LogHTTP.GetString(), config.LogFormat.GetString())
+	e.Logger = log.NewEchoLogger(config.LogEnabled.GetBool(), config.LogHTTP.GetString(), config.LogHTTPLevel.GetString(), config.LogFormat.GetString())
 
 	// First middleware in the chain so every request has an ID — reuses the
 	// X-Request-Id header from a proxy or generates one — and everything
@@ -149,39 +185,8 @@ func NewEcho() *echo.Echo {
 
 	// Logger
 	if config.LogEnabled.GetBool() && config.LogHTTP.GetString() != "off" {
-		httpLogger := log.NewHTTPLogger(config.LogEnabled.GetBool(), config.LogHTTP.GetString(), config.LogFormat.GetString())
-		e.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
-			LogStatus:    true,
-			LogURI:       true,
-			LogMethod:    true,
-			LogLatency:   true,
-			LogRemoteIP:  true,
-			LogUserAgent: true,
-			HandleError:  true,
-			LogValuesFunc: func(_ *echo.Context, v middleware.RequestLoggerValues) error {
-				if v.Error == nil {
-					httpLogger.LogAttrs(context.Background(), slog.LevelInfo, "",
-						slog.String("remote_ip", v.RemoteIP),
-						slog.String("method", v.Method),
-						slog.String("uri", v.URI),
-						slog.Int("status", v.Status),
-						slog.Duration("latency", v.Latency),
-						slog.String("user_agent", v.UserAgent),
-					)
-				} else {
-					httpLogger.LogAttrs(context.Background(), slog.LevelError, "",
-						slog.String("remote_ip", v.RemoteIP),
-						slog.String("method", v.Method),
-						slog.String("uri", v.URI),
-						slog.Int("status", v.Status),
-						slog.Duration("latency", v.Latency),
-						slog.String("user_agent", v.UserAgent),
-						slog.String("err", v.Error.Error()),
-					)
-				}
-				return nil
-			},
-		}))
+		httpLogger := log.NewHTTPLogger(config.LogEnabled.GetBool(), config.LogHTTP.GetString(), config.LogHTTPLevel.GetString(), config.LogFormat.GetString())
+		e.Use(httpRequestLogger(httpLogger))
 	}
 
 	// panic recover
@@ -197,14 +202,14 @@ func NewEcho() *echo.Echo {
 
 	setupSentry(e)
 
+	e.Binder = &bodyBinder{}
+
 	// Validation
 	e.Validator = &CustomValidator{}
 
 	// Set body limit to allow file uploads up to the configured size
 	// Add some overhead for multipart form data (headers, boundaries, etc.)
-	maxFileSize := config.GetMaxFileSizeInMBytes()
-	// #nosec G115 - maxFileSize is a configuration value that won't exceed int64 max in practice
-	e.Use(middleware.BodyLimit((int64(maxFileSize) + 2) * 1024 * 1024))
+	e.Use(middleware.BodyLimit(config.MaxUploadBodyBytes()))
 
 	// Set up centralized error handler
 	e.HTTPErrorHandler = CreateHTTPErrorHandler(e, config.SentryEnabled.GetBool())
@@ -231,8 +236,9 @@ func setupSentry(e *echo.Echo) {
 	}))
 }
 
-// RegisterRoutes registers all routes for the application
-func RegisterRoutes(e *echo.Echo) {
+// RegisterRoutes registers all routes for the application.
+// The MCP module is returned with its tools unbuilt: building them costs too much for tests, which register routes per request.
+func RegisterRoutes(e *echo.Echo) *mcpmodule.Module {
 
 	// One instance keeps every BasicAuth route on the same failure budget.
 	noAuthRateLimit := unauthRateLimit()
@@ -244,12 +250,9 @@ func RegisterRoutes(e *echo.Echo) {
 		wkg := e.Group("/.well-known")
 		// Reserve the failure budget before bcrypt runs.
 		wkg.Use(basicAuthRateLimit)
-		wkg.Use(middleware.BasicAuth(caldav.BasicAuth))
-		wkg.Any("/caldav", caldav.PrincipalHandler)
-		wkg.Any("/caldav/", caldav.PrincipalHandler)
 		c := e.Group("/dav")
 		c.Use(basicAuthRateLimit)
-		registerCalDavRoutes(c)
+		caldav.RegisterRoutes(c, wkg)
 	}
 
 	// Feeds routes (Atom feed for user notifications)
@@ -258,8 +261,14 @@ func RegisterRoutes(e *echo.Echo) {
 	f.Use(middleware.BasicAuth(feeds.BasicAuth))
 	f.GET("/notifications.atom", feeds.NotificationsAtomFeed)
 
+	e.GET("/.well-known/change-password", ChangePasswordRedirect)
+
 	// healthcheck
-	e.GET("/health", HealthcheckHandler)
+	var healthMiddleware []echo.MiddlewareFunc
+	if auth := healthBasicAuth(); auth != nil {
+		healthMiddleware = append(healthMiddleware, auth)
+	}
+	e.GET("/health", HealthcheckHandler, healthMiddleware...)
 
 	setupStaticFrontendFilesHandler(e)
 
@@ -276,6 +285,7 @@ func RegisterRoutes(e *echo.Echo) {
 				return matchCORSOrigin(origin, allowedOrigins)
 			},
 			AllowCredentials: true,
+			ExposeHeaders:    []string{echo.HeaderRetryAfter},
 			MaxAge:           config.CorsMaxAge.GetInt(),
 			Skipper: func(context *echo.Context) bool {
 				// Since it is not possible to register this middleware just for the api group,
@@ -292,16 +302,18 @@ func RegisterRoutes(e *echo.Echo) {
 	// API Routes
 	a := e.Group("/api/v1")
 	registerAPIRoutes(a, noAuthRateLimit, refreshRateLimit)
+	setupPprof(e)
 
 	// /api/v2 — Huma-backed API, scaffolded alongside /api/v1.
-	a2 := e.Group("/api/v2")
+	a2 := e.Group(apiv2.GroupPrefix)
 	// Share the BasicAuth failure budget with CalDAV and feeds.
 	a2.Use(pathScoped(func(p string) bool { return p == "/api/v2/notifications.atom" }, basicAuthRateLimit))
-	registerAPIRoutesV2(e, a2, noAuthRateLimit, refreshRateLimit)
+	mcp := registerAPIRoutesV2(e, a2, noAuthRateLimit, refreshRateLimit)
 
 	// Collect routes for API token permissions
 	// In Echo v5, we collect routes after registration using e.Router().Routes()
 	collectRoutesForAPITokens(e)
+	return mcp
 }
 
 // unauthenticatedAPIPaths contains paths that don't require JWT authentication
@@ -332,6 +344,7 @@ var unauthenticatedAPIPaths = map[string]bool{
 	"/api/v2/info":                      true,
 
 	"/api/v2/register":                       true,
+	"/api/v2/invite-links/check":             true,
 	"/api/v2/user/password/token":            true,
 	"/api/v2/user/password/reset":            true,
 	"/api/v2/user/confirm":                   true,
@@ -389,6 +402,24 @@ func noStoreCacheControl() echo.MiddlewareFunc {
 	}
 }
 
+// Cross-site <form>s skip CORS preflight (GHSA-frf4-3prf-3vch); RFC 6749 requires them on the token endpoint.
+var formBodyAllowedPaths = map[string]bool{
+	"/api/v1/oauth/token": true,
+	"/api/v2/oauth/token": true,
+}
+
+func rejectFormBodies() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			mediaType, _, _ := mime.ParseMediaType(c.Request().Header.Get(echo.HeaderContentType))
+			if mediaType == echo.MIMEApplicationForm && !formBodyAllowedPaths[c.Path()] {
+				return echo.NewHTTPError(http.StatusUnsupportedMediaType, "application/x-www-form-urlencoded bodies are not accepted")
+			}
+			return next(c)
+		}
+	}
+}
+
 // match receives the matched echo route template, not the request URL.
 // v2 can't use an Echo sub-group here: that would split the Huma API and drop
 // the scoped ops from the OpenAPI spec.
@@ -424,6 +455,7 @@ func unauthenticatedPathSet(paths ...string) pathSet {
 // The v2 counterparts of v1's unauthenticated route group - credential
 // endpoints only, never the docs/info/health ones.
 var v2CredentialPaths = unauthenticatedPathSet(
+	"/api/v2/invite-links/check",
 	"/api/v2/register",
 	"/api/v2/user/password/token",
 	"/api/v2/user/password/reset",
@@ -445,19 +477,25 @@ const v2AdminPathPrefix = "/api/v2/admin"
 func gateV2AdminRoutes() echo.MiddlewareFunc {
 	feature := RequireFeature(license.FeatureAdminPanel)
 	admin := RequireInstanceAdmin()
+	invites := pathScoped(func(p string) bool {
+		return p == v2AdminPathPrefix+"/teams" || p == v2AdminPathPrefix+"/invite-links" || strings.HasPrefix(p, v2AdminPathPrefix+"/invite-links/")
+	}, RequireFeature(license.FeatureUserInvites))
 	return pathScoped(
 		func(p string) bool { return strings.HasPrefix(p, v2AdminPathPrefix) },
-		func(next echo.HandlerFunc) echo.HandlerFunc { return feature(admin(next)) },
+		func(next echo.HandlerFunc) echo.HandlerFunc { return feature(admin(invites(next))) },
 	)
 }
 
 // registerAPIRoutesV2 wires the /api/v2 Echo group. Token middleware is
 // attached before any route so Huma's spec and Scalar docs share the
 // resource handlers' stack; unauthenticatedAPIPaths keeps them public.
-func registerAPIRoutesV2(e *echo.Echo, a *echo.Group, noAuthRateLimit, refreshRateLimit echo.MiddlewareFunc) {
+func registerAPIRoutesV2(e *echo.Echo, a *echo.Group, noAuthRateLimit, refreshRateLimit echo.MiddlewareFunc) *mcpmodule.Module {
+	a.Use(rejectFormBodies())
 	a.Use(noStoreCacheControl())
+	a.Use(apiv2.PatchFormatQueryAsHeader())
 	a.Use(SetupTokenMiddleware())
 	a.Use(pathScoped(v2SessionRenewalPaths.has, refreshRateLimit))
+	a.Use(pathScoped(func(p string) bool { return p == auth.RefreshTokenPathV2 }, refreshOriginGuard()))
 	a.Use(pathScoped(v2CredentialPaths.has, noAuthRateLimit))
 	// Match the authenticated v1 group: rate limiting and route metrics
 	// apply to v2 resource endpoints too.
@@ -466,6 +504,9 @@ func registerAPIRoutesV2(e *echo.Echo, a *echo.Group, noAuthRateLimit, refreshRa
 	// Must come after rate limiting: the gate does a per-request admin DB read,
 	// so an unauthenticated flood to /api/v2/admin/* would otherwise be unbounded.
 	a.Use(gateV2AdminRoutes())
+	if auth := healthBasicAuth(); auth != nil {
+		a.Use(pathScoped(func(p string) bool { return p == "/api/v2/health" }, auth))
+	}
 
 	api := apiv2.NewAPI(e, a)
 
@@ -482,6 +523,10 @@ func registerAPIRoutesV2(e *echo.Echo, a *echo.Group, noAuthRateLimit, refreshRa
 
 	// Resources self-register via init(); RegisterAll runs them all + AutoPatch.
 	apiv2.RegisterAll(api)
+	m := mcpmodule.New(api, corsOriginAllowed)
+	m.Register(a)
+	apiv2.RegisterMCPInfo(api, m.ConnectionInfo)
+	return m
 }
 
 func registerAPIRoutes(a *echo.Group, noAuthRateLimit, refreshRateLimit echo.MiddlewareFunc) {
@@ -491,6 +536,7 @@ func registerAPIRoutes(a *echo.Group, noAuthRateLimit, refreshRateLimit echo.Mid
 	// which causes stale data (e.g. newly team-shared projects not appearing
 	// until a hard refresh).
 	a.Use(noStoreCacheControl())
+	a.Use(rejectFormBodies())
 
 	// This is the group with no auth
 	// It is its own group to be able to rate limit this based on different heuristics
@@ -532,7 +578,7 @@ func registerAPIRoutes(a *echo.Group, noAuthRateLimit, refreshRateLimit echo.Mid
 
 	// Refresh token endpoint — unauthenticated because it uses the refresh
 	// token cookie instead of a JWT bearer token.
-	tr.POST("/user/token/refresh", apiv1.RefreshToken)
+	tr.POST("/user/token/refresh", apiv1.RefreshToken, refreshOriginGuard())
 
 	// OAuth 2.0 token endpoint — unauthenticated because it validates
 	// credentials (authorization code or refresh token) itself.
@@ -994,7 +1040,7 @@ func registerMigrations(m *echo.Group) {
 	// Todoist
 	if config.MigrationTodoistEnable.GetBool() {
 		todoistMigrationHandler := &migrationHandler.MigrationWeb{
-			MigrationStruct: func() migration.Migrator {
+			MigrationStruct: func() migration.OAuthMigrator {
 				return &todoist.Migration{}
 			},
 		}
@@ -1004,7 +1050,7 @@ func registerMigrations(m *echo.Group) {
 	// Trello
 	if config.MigrationTrelloEnable.GetBool() {
 		trelloMigrationHandler := &migrationHandler.MigrationWeb{
-			MigrationStruct: func() migration.Migrator {
+			MigrationStruct: func() migration.OAuthMigrator {
 				return &trello.Migration{}
 			},
 		}
@@ -1014,7 +1060,7 @@ func registerMigrations(m *echo.Group) {
 	// Microsoft Todo
 	if config.MigrationMicrosoftTodoEnable.GetBool() {
 		microsoftTodoMigrationHandler := &migrationHandler.MigrationWeb{
-			MigrationStruct: func() migration.Migrator {
+			MigrationStruct: func() migration.OAuthMigrator {
 				return &microsofttodo.Migration{}
 			},
 		}
@@ -1050,19 +1096,69 @@ func registerMigrations(m *echo.Group) {
 	csvFileMigrator.RegisterRoutes(m)
 }
 
-func registerCalDavRoutes(c *echo.Group) {
+// Never the raw URI: share hashes ride in the path and reset/confirm tokens in the query.
+func httpRequestLogger(httpLogger *slog.Logger) echo.MiddlewareFunc {
+	return middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
+		LogStatus:    true,
+		LogMethod:    true,
+		LogLatency:   true,
+		LogRequestID: true,
+		LogRemoteIP:  true,
+		LogUserAgent: true,
+		HandleError:  true,
+		LogValuesFunc: func(c *echo.Context, v middleware.RequestLoggerValues) error {
+			route := c.Path()
+			if asset, ok := c.Get(staticAssetLogPathKey).(string); ok && route == "" {
+				route = asset
+			}
+			attrs := []slog.Attr{
+				slog.String("request_id", utils.TruncateUTF8(v.RequestID, audit.MaxRequestIDLength)),
+				slog.String("remote_ip", v.RemoteIP),
+				slog.String("method", v.Method),
+				slog.String("route", route),
+				slog.Int("status", v.Status),
+				slog.Duration("latency", v.Latency),
+				slog.String("user_agent", v.UserAgent),
+				slog.String("auth", requestAuthKind(c)),
+			}
+			if v.Error != nil {
+				attrs = append(attrs, slog.String("err", v.Error.Error()))
+			}
+			httpLogger.LogAttrs(context.Background(), httpLogLevel(v.Status), "", attrs...)
+			return nil
+		},
+	})
+}
 
-	// Basic auth middleware
-	c.Use(middleware.BasicAuth(caldav.BasicAuth))
+// Lets operators tell browser sessions, API automation and MCP clients apart.
+func requestAuthKind(c *echo.Context) string {
+	if c.Path() == mcpmodule.RoutePrefix || mcpmodule.IsLoopback(c.Request().Context()) {
+		return "mcp"
+	}
+	if c.Get("api_token") != nil {
+		return "api_token"
+	}
+	if c.Get("userBasicAuth") != nil {
+		return "caldav"
+	}
+	if token, ok := c.Get("user").(*jwt.Token); ok {
+		if auth.IsUserToken(token) {
+			return "session"
+		}
+		return "link_share"
+	}
+	return "none"
+}
 
-	// THIS is the entry point for caldav clients, otherwise projects will show up double
-	c.Any("", caldav.EntryHandler)
-	c.Any("/", caldav.EntryHandler)
-	c.Any("/principals/*", caldav.PrincipalHandler)
-	c.Any("/principals/*/", caldav.PrincipalHandler)
-	c.Any("/projects", caldav.ProjectHandler)
-	c.Any("/projects/", caldav.ProjectHandler)
-	c.Any("/projects/:project", caldav.ProjectHandler)
-	c.Any("/projects/:project/", caldav.ProjectHandler)
-	c.Any("/projects/:project/:task", caldav.TaskHandler) // Mostly used for editing
+// Level by status so log.httplevel can filter successful requests out
+// while keeping failed ones.
+func httpLogLevel(status int) slog.Level {
+	switch {
+	case status >= 500:
+		return slog.LevelError
+	case status >= 400:
+		return slog.LevelWarn
+	default:
+		return slog.LevelInfo
+	}
 }

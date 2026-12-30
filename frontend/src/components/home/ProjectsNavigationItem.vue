@@ -2,7 +2,7 @@
 	<li
 		class="list-menu loader-container is-loading-small"
 		:class="{
-			'is-loading': isLoading,
+			'is-loading': showLoading,
 			'is-drop-target': isDropTarget,
 		}"
 		:data-project-id="project.id"
@@ -19,6 +19,16 @@
 					:class="{ 'project-is-collapsed': !childProjectsOpen }"
 				/>
 			</BaseButton>
+			<!-- Must stay outside the link: Vivaldi cancels native drags that start inside an <a> (#4653) -->
+			<span
+				v-if="canEditOrder && project.id > 0 && typeof project.max_permission === 'number' && project.max_permission > PERMISSIONS.READ"
+				class="icon menu-item-icon handle drag-handle"
+				@mousedown.stop
+				@click.stop.prevent
+				@touchstart.stop
+			>
+				<Icon icon="grip-lines" />
+			</span>
 			<BaseButton
 				:to="{ name: 'project.index', params: { projectId: project.id} }"
 				class="list-menu-link"
@@ -30,8 +40,8 @@
 				/>
 				<div class="color-bubble-wrapper">
 					<ColorBubble
-						v-if="project.hexColor !== ''"
-						:color="project.hexColor"
+						v-if="project.hex_color !== ''"
+						:color="project.hex_color"
 						:aria-label="$t('project.color')"
 					/>
 					<span
@@ -41,28 +51,33 @@
 						<Icon icon="filter" />
 					</span>
 					<span
-						v-if="canEditOrder && project.id > 0 && project.maxPermission !== null && project.maxPermission > PERMISSIONS.READ"
-						class="icon menu-item-icon handle drag-handle"
-						@mousedown.stop
-						@click.stop.prevent
-						@touchstart.stop
+						v-else-if="isFavoritesPseudoProject(project)"
+						class="saved-filter-icon icon menu-item-icon"
 					>
-						<Icon icon="grip-lines" />
+						<Icon icon="star" />
 					</span>
 				</div>
 				<span class="project-menu-title">{{ getProjectTitle(project) }}</span>
+				<span
+					v-if="project.is_shared"
+					v-tooltip="$t('project.sharedWithOthers')"
+					class="shared-icon"
+				>
+					<Icon icon="users" />
+					<span class="is-sr-only">{{ $t('project.sharedWithOthers') }}</span>
+				</span>
 			</BaseButton>
 			<BaseButton
 				v-if="canToggleFavorite"
 				class="favorite"
-				:class="{'is-favorite': project.isFavorite}"
-				@click="projectStore.toggleProjectFavorite(project)"
+				:class="{'is-favorite': project.is_favorite}"
+				@click="toggleProjectFavorite"
 			>
-				<span class="is-sr-only">{{ project.isFavorite ? $t('project.unfavorite') : $t('project.favorite') }}</span>
-				<Icon :icon="project.isFavorite ? 'star' : ['far', 'star']" />
+				<span class="is-sr-only">{{ project.is_favorite ? $t('project.unfavorite') : $t('project.favorite') }}</span>
+				<Icon :icon="project.is_favorite ? 'star' : ['far', 'star']" />
 			</BaseButton>
 			<ProjectSettingsDropdown
-				v-if="project.maxPermission !== null && project.maxPermission > PERMISSIONS.READ"
+				v-if="typeof project.max_permission === 'number' && project.max_permission > PERMISSIONS.READ"
 				class="menu-list-dropdown"
 				:project="project"
 			>
@@ -92,12 +107,13 @@
 
 <script setup lang="ts">
 import {computed, ref, onUnmounted, watch} from 'vue'
-import {useProjectStore} from '@/stores/projects'
-import {useBaseStore} from '@/stores/base'
-import {useTaskStore} from '@/stores/tasks'
+import {useProjects} from '@/composables/useProjects'
+import {useCurrentProject} from '@/composables/useCurrentProject'
+import {useTaskDragState} from '@/composables/useTaskDragState'
+import {useDelayedLoading} from '@/composables/useDelayedLoading'
 import {useStorage} from '@vueuse/core'
 
-import type {IProject} from '@/modelTypes/IProject'
+import type {ProjectResponse} from '@/client/queries/projects'
 
 import BaseButton from '@/components/base/BaseButton.vue'
 import ProjectSettingsDropdown from '@/components/project/ProjectSettingsDropdown.vue'
@@ -105,22 +121,35 @@ import {getProjectTitle} from '@/helpers/getProjectTitle'
 import ColorBubble from '@/components/misc/ColorBubble.vue'
 import ProjectsNavigation from '@/components/home/ProjectsNavigation.vue'
 import {PERMISSIONS} from '@/constants/permissions'
-import {isSavedFilter} from '@/services/savedFilter'
+import {
+	getSavedFilterIdFromProjectId,
+	isFavoritesPseudoProject,
+	isSavedFilterProject,
+	usePatchProjectFavoriteMutation,
+} from '@/client/queries/projects'
+import {usePatchSavedFilterFavoriteMutation} from '@/client/queries/savedFilters'
 
 const props = defineProps<{
-	project: IProject,
+	project: ProjectResponse,
 	isLoading?: boolean,
 	canCollapse?: boolean,
 	canEditOrder?: boolean,
 }>()
 
-const taskStore = useTaskStore()
+const showLoading = useDelayedLoading(() => props.isLoading)
+
+const {draggedTask} = useTaskDragState()
 const isHoveredDuringDrag = ref(false)
 
 // Track mouse position during drag to detect hover (mouseenter doesn't fire during drag)
 function handleMouseMove(e: MouseEvent) {
-	if (!taskStore.draggedTask) {
+	if (!draggedTask.value) {
 		isHoveredDuringDrag.value = false
+		return
+	}
+
+	// Synthetic drag events carry no pointer position, and elementsFromPoint throws on NaN
+	if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) {
 		return
 	}
 
@@ -135,8 +164,8 @@ function handleMouseMove(e: MouseEvent) {
 
 // Only add the listener when a task is being dragged
 // Use capture phase to receive events before Sortable.js can prevent them
-watch(() => taskStore.draggedTask, (draggedTask) => {
-	if (draggedTask) {
+watch(draggedTask, task => {
+	if (task) {
 		document.addEventListener('mousemove', handleMouseMove, true)
 		document.addEventListener('dragover', handleMouseMove, true)
 	} else {
@@ -153,19 +182,20 @@ onUnmounted(() => {
 
 // Show drop target highlight when a task is being dragged and this project is hovered
 const isDropTarget = computed(() => {
-	if (!taskStore.draggedTask || !isHoveredDuringDrag.value) {
+	if (!draggedTask.value || !isHoveredDuringDrag.value) {
 		return false
 	}
 	// Highlight any valid project (not a pseudo project, has write permission)
 	// The actual drop logic will handle the case when it's the same project (no-op)
 	return props.project.id > 0
-		&& props.project.maxPermission !== null
-		&& props.project.maxPermission > PERMISSIONS.READ
+		&& typeof props.project.max_permission === 'number'
+		&& props.project.max_permission > PERMISSIONS.READ
 })
 
-const projectStore = useProjectStore()
-const baseStore = useBaseStore()
-const currentProject = computed(() => baseStore.currentProject)
+const projectList = useProjects()
+const projectFavoriteMutation = usePatchProjectFavoriteMutation()
+const savedFilterFavoriteMutation = usePatchSavedFilterFavoriteMutation()
+const {currentProject} = useCurrentProject()
 
 // Persist open state across browser reloads. Using a separate ref for the state 
 // allows us to use only one entry in local storage instead of one for every project id.
@@ -181,22 +211,39 @@ const childProjectsOpen = computed({
 })
 
 const childProjects = computed(() => {
-	return projectStore.getChildProjects(props.project.id)
-		.filter(p => !p.isArchived)
-		.sort((a, b) => a.position - b.position)
+	return projectList.getChildProjects(props.project.id)
+		.filter(p => !p.is_archived)
 })
 
 const canToggleFavorite = computed(() => {
 	// Allow favorite toggle for:
 	// 1. Regular projects (id > 0) with write permission
 	// 2. Saved filters (id < -1) - user owns their own filters
-	if (props.project.id === -1) return false  // Favorites pseudo-project
+	if (isFavoritesPseudoProject(props.project)) return false
 	if (props.project.id > 0) {
-		return props.project.maxPermission !== null && props.project.maxPermission > PERMISSIONS.READ
+		return typeof props.project.max_permission === 'number' &&
+			props.project.max_permission > PERMISSIONS.READ
 	}
 	// Saved filters (negative IDs except -1)
-	return isSavedFilter(props.project)
+	return isSavedFilterProject(props.project)
 })
+
+async function toggleProjectFavorite() {
+	const project = props.project
+	if (!canToggleFavorite.value || project.is_archived) {
+		return
+	}
+
+	const isFavorite = !project.is_favorite
+	if (isSavedFilterProject(project)) {
+		await savedFilterFavoriteMutation.mutateAsync({
+			id: getSavedFilterIdFromProjectId(project.id),
+			isFavorite,
+		})
+		return
+	}
+	await projectFavoriteMutation.mutateAsync({id: project.id, isFavorite})
+}
 </script>
 
 <style lang="scss" scoped>
@@ -223,7 +270,7 @@ const canToggleFavorite = computed(() => {
 	opacity: 1;
 }
 
-.list-menu:hover .color-bubble-wrapper > .drag-handle {
+.list-menu:hover .navigation-item > .drag-handle {
 	opacity: 1;
 }
 
@@ -248,6 +295,12 @@ const canToggleFavorite = computed(() => {
 		margin: 0 !important;
 		padding: 0 !important;
 	}
+
+	// Line up with the icons of the top menu, which start left of the color bubbles
+	.saved-filter-icon {
+		inline-size: 1rem;
+		inset-inline-start: -.25rem;
+	}
 }
 
 .drag-handle {
@@ -255,10 +308,21 @@ const canToggleFavorite = computed(() => {
 	cursor: grab;
 	transition: opacity $transition;
 	position: absolute;
-	inset: 0;
+	// Sits over the color bubble: 2rem collapse button or placeholder plus the link's physical left/right padding
+	inset-inline-start: 2.25rem;
+	inline-size: 12px;
+	block-size: 1rem;
+	// Above the link's positioned color bubble, or it swallows the pointer
+	z-index: 1;
+	margin: 0;
+	padding: 0;
 	display: flex;
 	align-items: center;
 	justify-content: center;
+
+	[dir="rtl"] & {
+		inset-inline-start: 2.5rem;
+	}
 
 	&:active {
 		cursor: grabbing;
@@ -270,8 +334,10 @@ const canToggleFavorite = computed(() => {
 	text-overflow: ellipsis;
 }
 
-.saved-filter-icon {
-	color: var(--grey-300) !important;
+.shared-icon {
+	flex-shrink: 0;
+	margin-inline-start: .375rem;
+	color: var(--grey-400);
 	font-size: .75rem;
 }
 

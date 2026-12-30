@@ -40,6 +40,7 @@ import (
 	"code.vikunja.io/api/pkg/initialize"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/migration"
+	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/utils"
 	vversion "code.vikunja.io/api/pkg/version"
 
@@ -202,13 +203,9 @@ func Restore(filename string, overrideConfig bool) error {
 
 	delete(dbfiles, "migration")
 
-	err = restoreTableData(dbfiles)
-	if err != nil {
+	if err := restoreDatabaseContents(dbfiles); err != nil {
 		return err
 	}
-
-	// Run migrations again to migrate a potentially outdated dump
-	migration.Migrate(nil)
 
 	///////
 	// Restore Files
@@ -230,6 +227,28 @@ func Restore(filename string, overrideConfig bool) error {
 	log.Infof("Done restoring dump.")
 	if overrideConfig {
 		log.Infof("Restart Vikunja to make sure the new configuration file is applied.")
+	}
+
+	return nil
+}
+
+func restoreDatabaseContents(dbfiles map[string]*zip.File) error {
+	if err := restoreTableData(dbfiles); err != nil {
+		return err
+	}
+
+	// Run migrations again to migrate a potentially outdated dump
+	migration.Migrate(nil)
+
+	// Restoring recreates the schema through xormigrate's init schema path, which marks every
+	// migration as applied - the closure table backfill never runs on the restored rows.
+	s := db.NewSession()
+	defer s.Close()
+	if err := models.RebuildProjectAncestors(s); err != nil {
+		return fmt.Errorf("could not rebuild project ancestors (data is restored, run 'vikunja repair projects'): %w", err)
+	}
+	if err := s.Commit(); err != nil {
+		return fmt.Errorf("could not commit project ancestors rebuild (data is restored, run 'vikunja repair projects'): %w", err)
 	}
 
 	return nil
@@ -257,12 +276,12 @@ func restoreFile(id int64, zipFile *zip.File) error {
 	}()
 
 	// Limit copy size to prevent decompression bombs
-	maxSize := config.GetMaxFileSizeInMBytes() * 1024 * 1024
-	written, err := io.CopyN(tmpFile, fc, int64(maxSize)+1) // #nosec G115 -- maxSize is configured, not user input
+	maxSize := config.MaxFileReadSize()
+	written, err := io.CopyN(tmpFile, fc, maxSize+1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("could not copy to temp file: %w", err)
 	}
-	if uint64(written) > maxSize {
+	if written > maxSize {
 		return files.ErrFileIsTooLarge{Size: uint64(written)}
 	}
 
@@ -274,6 +293,10 @@ func restoreFile(id int64, zipFile *zip.File) error {
 }
 
 func convertFieldValue(fieldName string, value interface{}, isFloat bool) (interface{}, error) {
+	if value == nil {
+		return nil, nil
+	}
+
 	// Check if this is a float field and the value is already a number
 	if isFloat {
 		switch v := value.(type) {
@@ -321,6 +344,10 @@ func convertFieldValue(fieldName string, value interface{}, isFloat bool) (inter
 			// If it's a CorruptInputError, treat the string as raw data
 			decoded = []byte(v)
 		}
+		// SQLite accepts empty strings in json columns, Postgres and MySQL don't.
+		if strings.TrimSpace(string(decoded)) == "" {
+			return nil, nil
+		}
 		return string(decoded), nil
 	default:
 		return nil, fmt.Errorf("expected string for JSON field '%s', got %T", fieldName, v)
@@ -328,14 +355,6 @@ func convertFieldValue(fieldName string, value interface{}, isFloat bool) (inter
 }
 
 func restoreTableData(tables map[string]*zip.File) error {
-	jsonFields := map[string][]string{
-		"api_tokens":    {"permissions"},
-		"notifications": {"notification"},
-		"project_views": {"filter", "bucket_configuration"},
-		"saved_filters": {"filters"},
-		"users":         {"frontend_settings"},
-	}
-
 	floatFields := map[string][]string{
 		"buckets":        {"position"},
 		"project_views":  {"position"},
@@ -369,10 +388,8 @@ func restoreTableData(tables map[string]*zip.File) error {
 		}
 
 		// Process JSON fields
-		if fields, hasJSONFields := jsonFields[table]; hasJSONFields {
-			if err := processFields(fields, false); err != nil {
-				return err
-			}
+		if err := processFields(db.JSONColumns(table), false); err != nil {
+			return err
 		}
 
 		// Process double fields
@@ -488,8 +505,10 @@ func restoreConfig(configFile, dotEnvFile *zip.File, stdin *bufio.Reader) error 
 			return err
 		}
 
-		log.Warningf("Please make sure the following settings are properly configured in your instance:\n%s", buf.String())
-		log.Warning("Make sure your current config matches the following env variables, confirm by pressing enter when done.")
+		// Values are secrets and logs may be persisted, so only name the keys.
+		log.Warningf("Please make sure the following settings are properly configured in your instance:\n%s", strings.Join(dotEnvKeys(buf.String()), "\n"))
+		log.Warning("Their values are in the .env file inside the dump.")
+		log.Warning("Make sure your current config matches these env variables, confirm by pressing enter when done.")
 		log.Warning("If your config does not match, you'll have to make the changes and restart the restoring process afterwards.")
 		if _, err := stdin.ReadString('\n'); err != nil {
 			return fmt.Errorf("could not read from stdin: %w", err)
@@ -497,6 +516,17 @@ func restoreConfig(configFile, dotEnvFile *zip.File, stdin *bufio.Reader) error 
 	}
 
 	return nil
+}
+
+func dotEnvKeys(dotEnv string) []string {
+	keys := []string{}
+	for line := range strings.SplitSeq(dotEnv, "\n") {
+		key, _, _ := strings.Cut(line, "=")
+		if key = strings.TrimSpace(key); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func checkVikunjaVersion(versionFile *zip.File) error {

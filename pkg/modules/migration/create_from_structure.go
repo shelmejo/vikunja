@@ -45,6 +45,16 @@ type FileProvider interface {
 	OpenBackground(project *models.ProjectWithTasksAndBuckets) (io.ReadSeekCloser, int64, error)
 }
 
+// File names are stored on the shared file row.
+type attachmentKey struct {
+	entry string
+	name  string
+}
+
+type sharedAttachmentProvider interface {
+	AttachmentKey(*models.TaskAttachment) string
+}
+
 type backgroundFileStorageCounter interface {
 	CountBackgroundFile(size int64) error
 }
@@ -61,6 +71,10 @@ func InsertFromStructureWithFileProvider(str []*models.ProjectWithTasksAndBucket
 }
 
 func insertFromStructureWithFileProvider(str []*models.ProjectWithTasksAndBuckets, u *user.User, provider FileProvider) (err error) {
+	if err := CheckItemLimit(str); err != nil {
+		return err
+	}
+
 	s := db.NewSession()
 	defer s.Close()
 
@@ -72,21 +86,28 @@ func insertFromStructureWithFileProvider(str []*models.ProjectWithTasksAndBucket
 	}
 
 	// Failed transactions roll back file rows, not blobs written before commit.
+	// Deferred so a panic can't skip it.
 	createdFiles := &[]int64{}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		cleanupAndRollback(s, *createdFiles)
+		events.CleanupPending(s)
+	}()
 
 	err = insertFromStructure(s, str, importer, provider, createdFiles)
 	if err != nil {
 		log.Errorf("[creating structure] Error while creating structure: %s", err.Error())
-		cleanupAndRollback(s, *createdFiles)
-		events.CleanupPending(s)
 		return err
 	}
 
 	err = s.Commit()
 	if err != nil {
-		events.CleanupPending(s)
 		return err
 	}
+	committed = true
 
 	events.DispatchPending(context.Background(), s)
 	return nil
@@ -111,7 +132,7 @@ func cleanupCreatedFiles(fileIDs []int64) {
 
 func insertFromStructure(s *xorm.Session, str []*models.ProjectWithTasksAndBuckets, user *user.User, provider FileProvider, createdFiles *[]int64) (err error) {
 
-	log.Debugf("[creating structure] Creating %d projects", len(str))
+	log.Infof("[creating structure] Creating %d projects for user %d", len(str), user.ID)
 
 	// Seed the dedup map with the user's existing labels so re-imports
 	// reuse them instead of creating duplicates (see issue #2742).
@@ -125,6 +146,10 @@ func insertFromStructure(s *xorm.Session, str []*models.ProjectWithTasksAndBucke
 	}
 
 	archivedProjects := []int64{}
+	imported := &importedTasks{
+		byOldID:     make(map[int64]*models.Task),
+		attachments: make(map[attachmentKey]*models.TaskAttachment),
+	}
 
 	childRelations := make(map[int64][]int64)          // old id is the key, slice of old children ids
 	projectsByOldID := make(map[int64]*models.Project) // old id is the key
@@ -147,11 +172,16 @@ func insertFromStructure(s *xorm.Session, str []*models.ProjectWithTasksAndBucke
 			view.ProjectID = 0
 		}
 
-		err = createProject(s, p, &archivedProjects, labels, user, provider, createdFiles)
+		err = createProject(s, p, &archivedProjects, labels, user, provider, createdFiles, imported)
 		if err != nil {
 			return err
 		}
 		projectsByOldID[oldID] = &str[i].Project
+	}
+
+	err = imported.createRelations(s, user)
+	if err != nil {
+		return err
 	}
 
 	// parent / child relations
@@ -194,7 +224,7 @@ func insertFromStructure(s *xorm.Session, str []*models.ProjectWithTasksAndBucke
 		}
 	}
 
-	log.Debugf("[creating structure] Done inserting new task structure")
+	log.Infof("[creating structure] Done inserting new task structure")
 
 	return nil
 }
@@ -216,8 +246,35 @@ func seedMissingTaskPositions(tasks []*models.TaskWithComments) {
 	}
 }
 
-func createProject(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, archivedProjectIDs *[]int64, labels map[string]*models.Label, user *user.User, provider FileProvider, createdFiles *[]int64) (err error) {
-	err = createProjectWithEverything(s, project, archivedProjectIDs, labels, user, provider, createdFiles)
+// importedTasks collects the tasks of all projects, so relations can point across projects.
+type importedTasks struct {
+	attachments map[attachmentKey]*models.TaskAttachment
+	all         []*models.Task
+	byOldID     map[int64]*models.Task
+	// References without a title to tasks of other projects, resolved once every project exists.
+	pending []pendingRelation
+}
+
+type pendingRelation struct {
+	task     *models.Task
+	kind     models.RelationKind
+	oldOther int64
+}
+
+func (imp *importedTasks) createRelations(s *xorm.Session, user *user.User) error {
+	for _, p := range imp.pending {
+		other, has := imp.byOldID[p.oldOther]
+		if !has {
+			log.Debugf("[creating structure] Could not find related task with old id %d", p.oldOther)
+			continue
+		}
+		p.task.RelatedTasks[p.kind] = append(p.task.RelatedTasks[p.kind], other)
+	}
+	return models.CreateTaskRelationsForImport(s, imp.all, user)
+}
+
+func createProject(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, archivedProjectIDs *[]int64, labels map[string]*models.Label, user *user.User, provider FileProvider, createdFiles *[]int64, imported *importedTasks) (err error) {
+	err = createProjectWithEverything(s, project, archivedProjectIDs, labels, user, provider, createdFiles, imported)
 	if err != nil {
 		return err
 	}
@@ -227,12 +284,47 @@ func createProject(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, 
 	return
 }
 
-func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, archivedProjects *[]int64, labels map[string]*models.Label, user *user.User, provider FileProvider, createdFiles *[]int64) (err error) {
+func createProjectBackground(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, user *user.User, provider FileProvider, createdFiles *[]int64) error {
+	if provider == nil {
+		return nil
+	}
+
+	backgroundFile, _, err := provider.OpenBackground(project)
+	if err != nil {
+		return err
+	}
+	if backgroundFile == nil {
+		return nil
+	}
+
+	log.Debugf("[creating structure] Creating a background file for project %d", project.ID)
+
+	bg, prepErr := handler.PrepareBackground(context.Background(), backgroundFile, "")
+	closeErr := backgroundFile.Close()
+	if prepErr != nil {
+		log.Warningf("[creating structure] Could not prepare the background for project %d, skipping it: %v", project.ID, prepErr)
+		return closeErr
+	}
+
+	if err = handler.SaveBackground(s, user, &project.Project, bg); err != nil {
+		return err
+	}
+	*createdFiles = append(*createdFiles, project.Project.BackgroundFileID)
+	if counter, ok := provider.(backgroundFileStorageCounter); ok {
+		if err = counter.CountBackgroundFile(bg.Size()); err != nil {
+			return err
+		}
+	}
+	log.Debugf("[creating structure] Created a background file for project %d", project.ID)
+
+	return closeErr
+}
+
+func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, archivedProjects *[]int64, labels map[string]*models.Label, user *user.User, provider FileProvider, createdFiles *[]int64, imported *importedTasks) (err error) {
 	// The tasks and bucket slices are going to be reset during the creation of the project, so we rescue it here
 	// to be able to still loop over them aftere the project was created.
 	tasks := project.Tasks
 	originalBuckets := project.Buckets
-	originalBackgroundInformation := project.BackgroundInformation
 	needsDefaultBucket := false
 	oldViews := project.Views
 
@@ -260,47 +352,8 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 
 	log.Debugf("[creating structure] Created project %d", project.ID)
 
-	bf, is := originalBackgroundInformation.(*bytes.Buffer)
-	if is {
-
-		backgroundFile := bytes.NewReader(bf.Bytes())
-
-		log.Debugf("[creating structure] Creating a background file for project %d", project.ID)
-
-		_, err = handler.SaveBackgroundFile(s, user, &project.Project, backgroundFile, "")
-		if err != nil {
-			log.Errorf("[creating structure] Could not create background for project %d, error was %v", project.ID, err)
-		} else {
-			*createdFiles = append(*createdFiles, project.Project.BackgroundFileID)
-		}
-
-		log.Debugf("[creating structure] Created a background file for project %d", project.ID)
-	} else if provider != nil {
-		backgroundFile, _, perr := provider.OpenBackground(project)
-		if perr != nil {
-			return perr
-		}
-		if backgroundFile != nil {
-			log.Debugf("[creating structure] Creating a background file for project %d", project.ID)
-
-			var storedSize int64
-			storedSize, err = handler.SaveBackgroundFile(s, user, &project.Project, backgroundFile, "")
-			closeErr := backgroundFile.Close()
-			if err != nil {
-				return err
-			}
-			*createdFiles = append(*createdFiles, project.Project.BackgroundFileID)
-			if counter, ok := provider.(backgroundFileStorageCounter); ok {
-				if err = counter.CountBackgroundFile(storedSize); err != nil {
-					return err
-				}
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-
-			log.Debugf("[creating structure] Created a background file for project %d", project.ID)
-		}
+	if err = createProjectBackground(s, project, user, provider, createdFiles); err != nil {
+		return err
 	}
 
 	// Create all buckets
@@ -337,22 +390,14 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 	// Create all views, create default views if we don't have any
 	viewsByOldIDs := make(map[int64]*models.ProjectView, len(oldViews))
 	if len(oldViews) > 0 {
+		type bucketReferences struct{ defaultID, doneID int64 }
+		references := make(map[*models.ProjectView]bucketReferences)
 		for _, view := range oldViews {
 			oldID := view.ID
 			view.ID = 0
 
-			if view.DefaultBucketID != 0 {
-				bucket, has := bucketsByOldID[view.DefaultBucketID]
-				if has {
-					view.DefaultBucketID = bucket.ID
-				}
-			}
-
-			if view.DoneBucketID != 0 {
-				bucket, has := bucketsByOldID[view.DoneBucketID]
-				if has {
-					view.DoneBucketID = bucket.ID
-				}
+			if view.DefaultBucketID != 0 || view.DoneBucketID != 0 {
+				references[view] = bucketReferences{view.DefaultBucketID, view.DoneBucketID}
 			}
 
 			view.ProjectID = project.ID
@@ -379,6 +424,19 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 			err = persistBucketView(bucket)
 			if err != nil {
 				return
+			}
+		}
+
+		// view.Create re-points bucket refs at its seeded buckets; restore them.
+		for view, refs := range references {
+			if bucket := bucketsByOldID[refs.defaultID]; refs.defaultID != 0 && bucket != nil && bucket.ProjectViewID == view.ID {
+				view.DefaultBucketID = bucket.ID
+			}
+			if bucket := bucketsByOldID[refs.doneID]; refs.doneID != 0 && bucket != nil && bucket.ProjectViewID == view.ID {
+				view.DoneBucketID = bucket.ID
+			}
+			if err = view.Update(s, user); err != nil {
+				return err
 			}
 		}
 	} else {
@@ -448,96 +506,84 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 
 	seedMissingTaskPositions(tasks)
 
-	tasksByOldID := make(map[int64]*models.TaskWithComments, len(tasks))
-	newTaskIDs := []int64{}
-	// Create all tasks
-	for i, t := range tasks {
-		oldid := t.ID
-		t.ProjectID = project.ID
-		originalBucketID := t.BucketID
-		t.BucketID = 0
-		t.Assignees = remapAssignees(t.Assignees, user)
-		err = t.Create(s, user)
-		if err != nil {
-			if models.IsErrTaskCannotBeEmpty(err) {
-				continue
+	type initialTask struct {
+		task     *models.Task
+		comments []*models.TaskComment
+		bucketID int64
+	}
+	initialTasks := make([]initialTask, 0, len(tasks))
+	// Duplicate old ids resolve to the first queued struct.
+	canonicalByOldID := make(map[int64]*models.Task, len(tasks))
+	queue := func(task *models.Task, comments []*models.TaskComment) {
+		initialTasks = append(initialTasks, initialTask{
+			task:     task,
+			comments: comments,
+			bucketID: task.BucketID,
+		})
+		if task.ID != 0 {
+			if _, exists := canonicalByOldID[task.ID]; !exists {
+				canonicalByOldID[task.ID] = task
 			}
-			return err
 		}
+	}
+	for _, t := range tasks {
+		if t == nil || t.Title == "" {
+			continue
+		}
+		queue(&t.Task, t.Comments)
+		if _, exists := imported.byOldID[t.ID]; t.ID != 0 && !exists {
+			imported.byOldID[t.ID] = &t.Task
+		}
+	}
+	for i := 0; i < len(initialTasks); i++ {
+		for kind, relatedTasks := range initialTasks[i].task.RelatedTasks {
+			kept := make([]*models.Task, 0, len(relatedTasks))
+			for _, related := range relatedTasks {
+				if related == nil {
+					continue
+				}
+				// Id-only references (TickTick parents) must resolve before the title check.
+				if canonical, exists := canonicalByOldID[related.ID]; exists {
+					kept = append(kept, canonical)
+					continue
+				}
+				if related.Title == "" {
+					if related.ID != 0 {
+						imported.pending = append(imported.pending, pendingRelation{task: initialTasks[i].task, kind: kind, oldOther: related.ID})
+					}
+					continue
+				}
+				queue(related, nil)
+				kept = append(kept, related)
+			}
+			initialTasks[i].task.RelatedTasks[kind] = kept
+		}
+	}
 
-		t.BucketID = originalBucketID
+	tasksToCreate := make([]*models.Task, 0, len(initialTasks))
+	for _, state := range initialTasks {
+		state.task.ProjectID = project.ID
+		state.task.BucketID = 0
+		state.task.Assignees = remapAssignees(state.task.Assignees, user)
+		tasksToCreate = append(tasksToCreate, state.task)
+	}
+	err = models.CreateTasksForImport(s, project.ID, tasksToCreate, user)
+	if err != nil {
+		return err
+	}
 
-		err = setBucketOrDefault(&tasks[i].Task)
+	imported.all = append(imported.all, tasksToCreate...)
+
+	for _, state := range initialTasks {
+		t := state.task
+		t.BucketID = state.bucketID
+
+		err = setBucketOrDefault(t)
 		if err != nil {
 			return
 		}
 
-		newTaskIDs = append(newTaskIDs, t.ID)
-
-		tasksByOldID[oldid] = t
-
 		log.Debugf("[creating structure] Created task %d", t.ID)
-		if len(t.RelatedTasks) > 0 {
-			log.Debugf("[creating structure] Creating %d related task kinds", len(t.RelatedTasks))
-		}
-
-		// Create all relation for each task
-		for kind, tasks := range t.RelatedTasks {
-
-			if len(tasks) > 0 {
-				log.Debugf("[creating structure] Creating %d related tasks for kind %v", len(tasks), kind)
-			}
-
-			for _, rt := range tasks {
-				// First create the related tasks if they do not exist
-				if _, exists := tasksByOldID[rt.ID]; !exists || rt.ID == 0 {
-					oldid := rt.ID
-					rt.ProjectID = t.ProjectID
-					originalBucketID := rt.BucketID
-					rt.BucketID = 0
-					rt.Assignees = remapAssignees(rt.Assignees, user)
-
-					err = rt.Create(s, user)
-					if err != nil {
-						log.Debugf("[creating structure] Error while creating related task %d: %s", rt.ID, err.Error())
-						return
-					}
-
-					rt.BucketID = originalBucketID
-
-					err = setBucketOrDefault(rt)
-					if err != nil {
-						return
-					}
-					tasksByOldID[oldid] = &models.TaskWithComments{Task: *rt}
-					log.Debugf("[creating structure] Created related task %d", rt.ID)
-				}
-
-				// Then create the relation
-				taskRel := &models.TaskRelation{
-					TaskID:       t.ID,
-					OtherTaskID:  rt.ID,
-					RelationKind: kind,
-				}
-				if ttt, exists := tasksByOldID[rt.ID]; exists {
-					taskRel.OtherTaskID = ttt.ID
-				}
-
-				// Add this check to prevent self-relations
-				if taskRel.TaskID == taskRel.OtherTaskID {
-					log.Debugf("[creating structure] Skipping invalid self-relation for task %d", taskRel.TaskID)
-					continue
-				}
-
-				err = taskRel.Create(s, user)
-				if err != nil && !models.IsErrRelationAlreadyExists(err) {
-					return
-				}
-
-				log.Debugf("[creating structure] Created task relation between task %d and %d", t.ID, rt.ID)
-
-			}
-		}
 
 		// Create all attachments for each task
 		if len(t.Attachments) > 0 {
@@ -545,7 +591,7 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 		}
 		for _, a := range t.Attachments {
 			if provider != nil {
-				err = createAttachmentFromProvider(s, t, a, user, provider, createdFiles)
+				err = imported.createAttachmentFromProvider(s, t, a, user, provider, createdFiles)
 				if err != nil {
 					return
 				}
@@ -572,9 +618,9 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 				*createdFiles = append(*createdFiles, a.File.ID)
 				log.Debugf("[creating structure] Created new attachment %d", a.ID)
 
-				if t.CoverImageAttachmentID == oldID {
+				if oldID != 0 && t.CoverImageAttachmentID == oldID {
 					t.CoverImageAttachmentID = a.ID
-					err = t.Update(s, user)
+					_, err = s.ID(t.ID).Cols("cover_image_attachment_id").Update(&models.Task{CoverImageAttachmentID: a.ID})
 					if err != nil {
 						return
 					}
@@ -615,7 +661,7 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 		}
 
 		// Comments
-		for _, comment := range t.Comments {
+		for _, comment := range state.comments {
 			comment.TaskID = t.ID
 			comment.ID = 0
 			err = comment.CreateWithTimestamps(s, user)
@@ -670,21 +716,26 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 
 	if len(viewsByOldIDs) > 0 {
 		newPositions := []*models.TaskPosition{}
+		positionTaskIDs := make([]int64, 0, len(project.Positions))
 		for _, pos := range project.Positions {
-			_, hasTask := tasksByOldID[pos.TaskID]
+			if pos == nil {
+				continue
+			}
+			_, hasTask := canonicalByOldID[pos.TaskID]
 			_, hasView := viewsByOldIDs[pos.ProjectViewID]
 			if !hasTask || !hasView {
 				continue
 			}
 			newPositions = append(newPositions, &models.TaskPosition{
-				TaskID:        tasksByOldID[pos.TaskID].ID,
+				TaskID:        canonicalByOldID[pos.TaskID].ID,
 				ProjectViewID: viewsByOldIDs[pos.ProjectViewID].ID,
 				Position:      pos.Position,
 			})
+			positionTaskIDs = append(positionTaskIDs, canonicalByOldID[pos.TaskID].ID)
 		}
 
 		if len(newPositions) > 0 {
-			_, err = s.In("task_id", newTaskIDs).Delete(&models.TaskPosition{})
+			_, err = s.In("task_id", positionTaskIDs).Delete(&models.TaskPosition{})
 			if err != nil {
 				return
 			}
@@ -695,21 +746,26 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 		}
 
 		newTaskBuckets := make([]*models.TaskBucket, 0, len(project.TaskBuckets))
+		bucketTaskIDs := make([]int64, 0, len(project.TaskBuckets))
 		for _, tb := range project.TaskBuckets {
-			_, hasTask := tasksByOldID[tb.TaskID]
+			if tb == nil {
+				continue
+			}
+			_, hasTask := canonicalByOldID[tb.TaskID]
 			_, hasBucket := bucketsByOldID[tb.BucketID]
 			if !hasTask || !hasBucket {
 				continue
 			}
 			newTaskBuckets = append(newTaskBuckets, &models.TaskBucket{
-				TaskID:        tasksByOldID[tb.TaskID].ID,
+				TaskID:        canonicalByOldID[tb.TaskID].ID,
 				BucketID:      bucketsByOldID[tb.BucketID].ID,
 				ProjectViewID: bucketsByOldID[tb.BucketID].ProjectViewID,
 			})
+			bucketTaskIDs = append(bucketTaskIDs, canonicalByOldID[tb.TaskID].ID)
 		}
 
 		if len(newTaskBuckets) > 0 {
-			_, err = s.In("task_id", newTaskIDs).Delete(&models.TaskBucket{})
+			_, err = s.In("task_id", bucketTaskIDs).Delete(&models.TaskBucket{})
 			if err != nil {
 				return
 			}
@@ -726,20 +782,49 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 	return nil
 }
 
-// Oversized provider files retain the preloaded path's skip behavior.
-func createAttachmentFromProvider(s *xorm.Session, t *models.TaskWithComments, a *models.TaskAttachment, user *user.User, provider FileProvider, createdFiles *[]int64) (err error) {
+func (imp *importedTasks) createAttachmentFromProvider(s *xorm.Session, t *models.Task, a *models.TaskAttachment, user *user.User, provider FileProvider, createdFiles *[]int64) error {
 	oldID := a.ID
+	var key attachmentKey
+	if shared, ok := provider.(sharedAttachmentProvider); ok {
+		key = attachmentKey{entry: shared.AttachmentKey(a), name: a.File.Name}
+	}
+	if src := imp.attachments[key]; src != nil {
+		duplicate, err := src.DuplicateTo(s, t.ID, user)
+		if err != nil {
+			return err
+		}
+		*a = *duplicate
+	} else {
+		created, err := uploadProviderAttachment(s, t, a, user, provider)
+		if err != nil || !created {
+			return err
+		}
+		*createdFiles = append(*createdFiles, a.File.ID)
+		if key.entry != "" {
+			imp.attachments[key] = a
+		}
+	}
 
+	if oldID != 0 && t.CoverImageAttachmentID == oldID {
+		t.CoverImageAttachmentID = a.ID
+		_, err := s.ID(t.ID).Cols("cover_image_attachment_id").Update(&models.Task{CoverImageAttachmentID: a.ID})
+		return err
+	}
+	return nil
+}
+
+// Oversized provider files retain the preloaded path's skip behavior.
+func uploadProviderAttachment(s *xorm.Session, t *models.Task, a *models.TaskAttachment, user *user.User, provider FileProvider) (bool, error) {
 	content, size, err := provider.OpenAttachment(a)
 	if err != nil {
 		if files.IsErrFileIsTooLarge(err) {
 			log.Warningf("[creating structure] Attachment %s is too large, skipping: %v", a.File.Name, err)
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if content == nil {
-		return nil
+		return false, nil
 	}
 	defer func() {
 		_ = content.Close()
@@ -753,21 +838,11 @@ func createAttachmentFromProvider(s *xorm.Session, t *models.TaskWithComments, a
 	if err != nil {
 		if models.IsErrTaskAttachmentIsTooLarge(err) {
 			log.Warningf("[creating structure] Attachment %s is too large (%d bytes), skipping: %v", a.File.Name, size, err)
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
-	*createdFiles = append(*createdFiles, a.File.ID)
-	log.Debugf("[creating structure] Created new attachment %d", a.ID)
-
-	if t.CoverImageAttachmentID == oldID {
-		t.CoverImageAttachmentID = a.ID
-		err = t.Update(s, user)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return true, nil
 }
 
 // Foreign assignee IDs are invalid; only the importer can be matched by email or username.

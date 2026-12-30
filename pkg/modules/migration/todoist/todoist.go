@@ -18,7 +18,8 @@ package todoist
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -29,7 +30,6 @@ import (
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
-	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/migration"
@@ -39,9 +39,44 @@ import (
 
 const paginationLimit = 200
 
+// maxPages ends cursor loops against a server that never stops paginating.
+const maxPages = 1000
+
+// cursorGuard rejects a cursor the server already handed out and caps the page count.
+type cursorGuard struct {
+	what string
+	seen map[string]struct{}
+}
+
+func newCursorGuard(what string) *cursorGuard {
+	return &cursorGuard{what: what, seen: map[string]struct{}{}}
+}
+
+func (g *cursorGuard) next(cursor string) error {
+	if _, repeated := g.seen[cursor]; repeated {
+		return fmt.Errorf("todoist returned a repeated cursor for %s", g.what)
+	}
+	if len(g.seen) >= maxPages {
+		return fmt.Errorf("todoist did not finish %s after %d pages", g.what, maxPages)
+	}
+	g.seen[cursor] = struct{}{}
+	return nil
+}
+
+// vars, not consts, so tests can point them at a local server
+var (
+	oauthTokenURL = "https://todoist.com/oauth/access_token" //nolint:gosec // an endpoint, not a credential
+	apiPrefix     = "https://api.todoist.com/api/v1/"
+)
+
 // Migration is the todoist migration struct
 type Migration struct {
-	Code string `json:"code"`
+	Code  string `json:"code"`
+	State string `json:"state"`
+}
+
+func (m *Migration) OAuthState() string {
+	return m.State
 }
 
 type apiTokenResponse struct {
@@ -83,6 +118,7 @@ type item struct {
 	UserID         string      `json:"user_id"`
 	ProjectID      string      `json:"project_id"`
 	Content        string      `json:"content"`
+	Description    string      `json:"description"`
 	Priority       int64       `json:"priority"`
 	Due            *dueDate    `json:"due"`
 	ParentID       string      `json:"parent_id"`
@@ -172,6 +208,10 @@ type sync struct {
 	Sections     []*section     `json:"sections"`
 }
 
+func (s *sync) itemCount() int64 {
+	return int64(len(s.Projects) + len(s.Items) + len(s.Labels) + len(s.Notes) + len(s.ProjectNotes) + len(s.Reminders) + len(s.Sections))
+}
+
 var todoistColors = map[string]string{}
 
 func init() {
@@ -223,15 +263,11 @@ func (m *Migration) Name() string {
 // @Success 200 {object} handler.AuthURL "The auth url."
 // @Failure 500 {object} models.Message "Internal server error"
 // @Router /migration/todoist/auth [get]
-func (m *Migration) AuthURL() string {
-	state, err := utils.CryptoRandomString(32)
-	if err != nil {
-		state = "todoist-migration"
-	}
+func (m *Migration) AuthURL(state string) string {
 	return "https://todoist.com/oauth/authorize" +
 		"?client_id=" + config.MigrationTodoistClientID.GetString() +
 		"&scope=data:read" +
-		"&state=" + state
+		"&state=" + url.QueryEscape(state)
 }
 
 func parseDate(dateString string) (date time.Time, err error) {
@@ -330,7 +366,39 @@ func isDownloadableURL(rawURL string) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVikunjaHierachie []*models.ProjectWithTasksAndBuckets, err error) {
+// A var so tests can treat a local server as Todoist.
+var isTodoistFileURL = func(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && (host == "todoist.com" || strings.HasSuffix(host, ".todoist.com"))
+}
+
+// Todoist-hosted files need the user's token. Without it, Todoist redirects to its login page,
+// which answers 200 and would be stored as the attachment.
+func newAttachmentClient() *http.Client {
+	hc := utils.NewSSRFSafeHTTPClient()
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !isTodoistFileURL(req.URL) {
+			req.Header.Del("Authorization")
+		} else if strings.HasPrefix(req.URL.Path, "/auth/") {
+			return fmt.Errorf("%w: todoist redirected to its login page", migration.ErrRedirectRefused)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("%w: too many redirects", migration.ErrRedirectRefused)
+		}
+		return nil
+	}
+	return hc
+}
+
+func attachmentHeaders(fileURL, token string) http.Header {
+	u, err := url.Parse(fileURL)
+	if err != nil || !isTodoistFileURL(u) {
+		return nil
+	}
+	return http.Header{"Authorization": {"Bearer " + token}}
+}
+
+func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem, spool *migration.SpooledFiles, token string) (fullVikunjaHierachie []*models.ProjectWithTasksAndBuckets, err error) {
 
 	var pseudoParentID int64 = 1
 
@@ -404,10 +472,11 @@ func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVi
 
 		task := &models.TaskWithComments{
 			Task: models.Task{
-				Title:    i.Content,
-				Created:  i.DateAdded.In(config.GetTimeZone()),
-				Done:     i.Checked,
-				BucketID: sections[i.SectionID],
+				Title:       i.Content,
+				Description: i.Description,
+				Created:     i.DateAdded.In(config.GetTimeZone()),
+				Done:        i.Checked,
+				BucketID:    sections[i.SectionID],
 			},
 		}
 
@@ -492,6 +561,7 @@ func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVi
 
 	// Task Notes -> Task Descriptions
 	// FIXME: Should be comments
+	hc := newAttachmentClient()
 	for _, n := range sync.Notes {
 		if _, exists := tasks[n.ItemID]; !exists {
 			log.Debugf("[Todoist Migration] Could not find task %s for note %s", n.ItemID, n.ID)
@@ -516,27 +586,18 @@ func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVi
 				continue
 			}
 
-			// Download the attachment and put it in the file
-			buf, err := migration.DownloadFile(n.FileAttachment.FileURL)
+			attachment, err := spool.DownloadAttachment(hc, n.FileAttachment.FileURL, attachmentHeaders(n.FileAttachment.FileURL, token), n.FileAttachment.FileName, n.FileAttachment.FileType)
+			// Skipping would drop every attachment on a full or unwritable disk.
+			var budget *migration.ErrImportBudgetExceeded
+			if migration.IsErrSpoolFailed(err) || errors.As(err, &budget) {
+				return nil, err
+			}
 			if err != nil {
 				// A single broken attachment must not fail the whole migration
 				log.Errorf("[Todoist Migration] Could not download attachment of note %s from %s, skipping it. Error was: %s", n.ID, n.FileAttachment.FileURL, err)
 				continue
 			}
-
-			tasks[n.ItemID].Attachments = append(tasks[n.ItemID].Attachments, &models.TaskAttachment{
-				File: &files.File{
-					Name:    n.FileAttachment.FileName,
-					Mime:    n.FileAttachment.FileType,
-					Size:    uint64(buf.Len()),
-					Created: n.Posted,
-					// We directly pass the file contents here to have a way to link the attachment to the file later.
-					// Because we don't have an ID for our task at this point of the migration, we cannot just throw all
-					// attachments in a slice and do the work of downloading and properly storing them later.
-					FileContent: buf.Bytes(),
-				},
-				Created: n.Posted,
-			})
+			tasks[n.ItemID].Attachments = append(tasks[n.ItemID].Attachments, attachment)
 		}
 	}
 
@@ -582,7 +643,7 @@ func getAccessTokenFromAuthToken(authToken string) (accessToken string, err erro
 		"code":          []string{authToken},
 		"redirect_uri":  []string{config.MigrationTodoistRedirectURL.GetString()},
 	}
-	resp, err := migration.DoPost("https://todoist.com/oauth/access_token", form)
+	resp, err := migration.DoPost(oauthTokenURL, form)
 	if err != nil {
 		return
 	}
@@ -591,12 +652,36 @@ func getAccessTokenFromAuthToken(authToken string) (accessToken string, err erro
 	if resp.StatusCode > 399 {
 		buf := &bytes.Buffer{}
 		_, _ = buf.ReadFrom(resp.Body)
-		return "", fmt.Errorf("got http status %d while trying to get token, error was %s", resp.StatusCode, buf.String())
+		return "", fmt.Errorf("could not get todoist access token: %w", migration.NewErrUpstreamRequestFailed("todoist oauth", resp.StatusCode, buf.String()))
 	}
 
 	token := &apiTokenResponse{}
-	err = json.NewDecoder(resp.Body).Decode(token)
+	err = migration.DecodeJSONLimited(resp.Body, token, migration.MaxResponseBytes)
 	return token.AccessToken, err
+}
+
+func fetchTodoist(reader migration.JSONReader, token, operation, endpoint string, out any) error {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return reader.FetchReadOnly(req, "todoist "+operation, migration.DecodeResponse(out))
+}
+
+func fetchSync(reader migration.JSONReader, token string, out *sync) error {
+	// This sync request has no commands, so it only reads the snapshot.
+	form := url.Values{
+		"sync_token":     []string{"*"},
+		"resource_types": []string{"[\"all\"]"},
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, apiPrefix+"sync", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+token)
+	return reader.FetchReadOnly(req, "todoist sync", migration.DecodeResponse(out))
 }
 
 // Migrate gets all tasks from todoist for a user and puts them into vikunja
@@ -628,24 +713,15 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	log.Debugf("[Todoist Migration] Got user token for user %d", u.ID)
 	log.Debugf("[Todoist Migration] Getting todoist data for user %d", u.ID)
 
-	// Get everything with the sync api
-	form := url.Values{
-		"sync_token":     []string{"*"},
-		"resource_types": []string{"[\"all\"]"},
-	}
-	bearerHeader := map[string]string{
-		"Authorization": "Bearer " + token,
-	}
-
-	resp, err := migration.DoPostWithHeaders("https://api.todoist.com/api/v1/sync", form, bearerHeader)
+	reader := migration.JSONReader{Do: utils.NewSSRFSafeHTTPClient().Do}
+	syncResponse := &sync{}
+	err = fetchSync(reader, token, syncResponse)
 	if err != nil {
 		return
 	}
-	defer resp.Body.Close()
 
-	syncResponse := &sync{}
-	err = json.NewDecoder(resp.Body).Decode(syncResponse)
-	if err != nil {
+	itemCount := syncResponse.itemCount()
+	if err = migration.CheckItemCount(itemCount); err != nil {
 		return
 	}
 
@@ -655,21 +731,16 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	var cursor string
 	doneItems := make(map[string]*doneItem)
 	iteration := 0
+	completedGuard := newCursorGuard("completed tasks")
 
 	for {
-		completedURL := "https://api.todoist.com/api/v1/tasks/completed?limit=" + strconv.Itoa(paginationLimit)
+		completedURL := apiPrefix + "tasks/completed?limit=" + strconv.Itoa(paginationLimit)
 		if cursor != "" {
 			completedURL += "&cursor=" + url.QueryEscape(cursor)
 		}
 
-		resp, err = migration.DoGetWithHeaders(completedURL, bearerHeader)
-		if err != nil {
-			return
-		}
-
 		completedSyncResponse := &paginatedCompletedTasks{}
-		err = json.NewDecoder(resp.Body).Decode(completedSyncResponse)
-		resp.Body.Close()
+		err = fetchTodoist(reader, token, "completed tasks", completedURL, completedSyncResponse)
 		if err != nil {
 			return
 		}
@@ -692,27 +763,18 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 				continue
 			}
 			doneItems[i.TaskID] = i
-
-			// need to get done item data using v1 API
-			resp, err = migration.DoGetWithHeaders("https://api.todoist.com/api/v1/tasks/"+i.TaskID, bearerHeader)
-			if err != nil {
+			itemCount++
+			if err = migration.CheckItemCount(itemCount); err != nil {
 				return
 			}
 
-			if resp.StatusCode == http.StatusNotFound {
-				// Done items of deleted projects may show up here but since the project is already deleted
-				// we can't show them individually and the api returns a 404.
-				buf := bytes.Buffer{}
-				_, _ = buf.ReadFrom(resp.Body)
-				resp.Body.Close()
-				log.Debugf("[Todoist Migration] Could not retrieve task details for task %s: %s", i.TaskID, buf.String())
+			doneI := &item{}
+			err = fetchTodoist(reader, token, "task details", apiPrefix+"tasks/"+i.TaskID, doneI)
+			var upstream *migration.ErrUpstreamRequestFailed
+			if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
+				// Completions can outlive their deleted projects.
 				continue
 			}
-
-			// The v1 API returns the task directly, not wrapped
-			doneI := &item{}
-			err = json.NewDecoder(resp.Body).Decode(doneI)
-			resp.Body.Close()
 			if err != nil {
 				return
 			}
@@ -723,6 +785,9 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 		// Check if there are more pages
 		if completedSyncResponse.NextCursor == "" {
 			break
+		}
+		if err = completedGuard.next(completedSyncResponse.NextCursor); err != nil {
+			return
 		}
 		cursor = completedSyncResponse.NextCursor
 		iteration++
@@ -736,22 +801,22 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	archivedProjects := []*project{}
 	cursor = "" // reuse cursor variable
 	iteration = 0
+	archivedGuard := newCursorGuard("archived projects")
 
 	for {
-		archivedURL := "https://api.todoist.com/api/v1/projects/archived"
+		archivedURL := apiPrefix + "projects/archived"
 		if cursor != "" {
 			archivedURL += "?cursor=" + url.QueryEscape(cursor)
 		}
 
-		resp, err = migration.DoGetWithHeaders(archivedURL, bearerHeader)
+		archivedResponse := &paginatedProjects{}
+		err = fetchTodoist(reader, token, "archived projects", archivedURL, archivedResponse)
 		if err != nil {
 			return
 		}
 
-		archivedResponse := &paginatedProjects{}
-		err = json.NewDecoder(resp.Body).Decode(archivedResponse)
-		resp.Body.Close()
-		if err != nil {
+		itemCount += int64(len(archivedResponse.Results))
+		if err = migration.CheckItemCount(itemCount); err != nil {
 			return
 		}
 
@@ -759,6 +824,9 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 
 		if archivedResponse.NextCursor == "" {
 			break
+		}
+		if err = archivedGuard.next(archivedResponse.NextCursor); err != nil {
+			return
 		}
 		cursor = archivedResponse.NextCursor
 		iteration++
@@ -772,17 +840,16 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 
 	// Project data is not included in the regular sync for archived projects, so we need to get all of those by hand
 	for _, p := range archivedProjects {
-		resp, err = migration.DoGetWithHeaders("https://api.todoist.com/api/v1/projects/"+p.ID+"/full", bearerHeader)
+		archivedProjectData := &sync{}
+		err = fetchTodoist(reader, token, "project details", apiPrefix+"projects/"+p.ID+"/full", archivedProjectData)
 		if err != nil {
 			return
 		}
 
-		archivedProjectData := &sync{}
-		err = json.NewDecoder(resp.Body).Decode(&archivedProjectData)
-		if err != nil {
+		itemCount += archivedProjectData.itemCount()
+		if err = migration.CheckItemCount(itemCount); err != nil {
 			return
 		}
-		resp.Body.Close()
 
 		syncResponse.Items = append(syncResponse.Items, archivedProjectData.Items...)
 		syncResponse.Labels = append(syncResponse.Labels, archivedProjectData.Labels...)
@@ -795,7 +862,17 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	log.Debugf("[Todoist Migration] Got all todoist user data for user %d", u.ID)
 	log.Debugf("[Todoist Migration] Start converting data for user %d", u.ID)
 
-	fullVikunjaHierachie, err := convertTodoistToVikunja(syncResponse, doneItems)
+	spool, err := migration.NewSpooledFiles(u)
+	if err != nil {
+		return
+	}
+	defer func() {
+		if cerr := spool.Close(); cerr != nil {
+			log.Errorf("[Todoist Migration] Could not remove downloaded attachments: %s", cerr)
+		}
+	}()
+
+	fullVikunjaHierachie, err := convertTodoistToVikunja(syncResponse, doneItems, spool, token)
 	if err != nil {
 		return
 	}
@@ -803,7 +880,7 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	log.Debugf("[Todoist Migration] Done converting data for user %d", u.ID)
 	log.Debugf("[Todoist Migration] Start inserting data for user %d", u.ID)
 
-	err = migration.InsertFromStructure(fullVikunjaHierachie, u)
+	err = migration.InsertFromStructureWithFileProvider(fullVikunjaHierachie, u, spool)
 	if err != nil {
 		return
 	}

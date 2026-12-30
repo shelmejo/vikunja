@@ -27,7 +27,7 @@
 						</div>
 						<div class="task-glance-indicators">
 							<span
-								v-if="task.attachments.length > 0"
+								v-if="(task.attachments?.length ?? 0) > 0"
 								class="task-glance-icon"
 							>
 								<Icon icon="paperclip" />
@@ -52,17 +52,17 @@
 					/>
 
 					<Labels
-						v-if="task.labels.length > 0"
-						:labels="task.labels"
+						v-if="(task.labels?.length ?? 0) > 0"
+						:labels="task.labels ?? []"
 						class="task-glance-labels"
 					/>
 
 					<div
-						v-if="task.dueDate"
+						v-if="parseDateOrNull(task.due_date)"
 						class="task-glance-due"
 					>
 						<Icon icon="calendar" />
-						<span>{{ $t('task.detail.due', {at: formatDisplayDate(task.dueDate)}) }}</span>
+						<span>{{ $t('task.detail.due', {at: formatDisplayDate(task.due_date)}) }}</span>
 					</div>
 
 					<div class="task-glance-meta">
@@ -72,7 +72,18 @@
 								scope="global"
 							>
 								<span>{{ formatDisplayDate(task.created) }}</span>
-								{{ getDisplayName(task.createdBy) }}
+								{{ getDisplayName(task.created_by) }}
+							</i18n-t>
+						</div>
+						<div
+							v-if="wasUpdated"
+							class="task-glance-updated"
+						>
+							<i18n-t
+								keypath="task.detail.updated"
+								scope="global"
+							>
+								<span>{{ formatDisplayDate(task.updated) }}</span>
 							</i18n-t>
 						</div>
 					</div>
@@ -82,15 +93,21 @@
 	</Teleport>
 </template>
 
+<script lang="ts">
+// Shared across instances so scanning a list skips the delay once one tooltip was open.
+let lastHiddenAt = 0
+</script>
+
 <script setup lang="ts">
+import {parseDateOrNull} from '@/helpers/parseDateOrNull'
 import {ref, computed, onUnmounted, nextTick, useId} from 'vue'
 import {computePosition, flip, offset, shift} from '@floating-ui/dom'
 import {useMediaQuery} from '@vueuse/core'
 
-import type {ITask} from '@/modelTypes/ITask'
-import {getTaskIdentifier} from '@/models/task'
+import type {Task as ITask} from '@/client/generated'
+import {getTaskIdentifier} from '@/helpers/task'
 import {formatDisplayDate} from '@/helpers/time/formatDate'
-import {getDisplayName} from '@/models/user'
+import {getDisplayName} from '@/helpers/user'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
 import {getTopLayerContainer} from '@/helpers/getTopLayerContainer'
 
@@ -104,6 +121,7 @@ const props = defineProps<{
 }>()
 
 const HOVER_DELAY = 1000 // 1 second
+const WARM_WINDOW = 300
 const MAX_DESCRIPTION_LENGTH = 150
 
 // Taps on touch devices emulate mouseenter, which would show the tooltip unexpectedly.
@@ -120,12 +138,15 @@ let describedElement: HTMLElement | null = null
 
 const taskIdentifier = computed(() => getTaskIdentifier(props.task))
 
+// The server sets updated to created on creation, so equal values mean the task was never changed.
+const wasUpdated = computed(() => +new Date(props.task.created ?? 0) !== +new Date(props.task.updated ?? 0))
+
 const descriptionPreview = computed(() => {
-	if (isEditorContentEmpty(props.task.description)) {
+	if (isEditorContentEmpty((props.task.description ?? ''))) {
 		return ''
 	}
 
-	const doc = new DOMParser().parseFromString(props.task.description, 'text/html')
+	const doc = new DOMParser().parseFromString(props.task.description ?? '', 'text/html')
 	const plainText = doc.body.textContent || ''
 
 	const trimmedText = plainText.trim()
@@ -168,6 +189,7 @@ function scheduleShow() {
 		clearTimeout(hoverTimeout)
 	}
 
+	const isWarm = Date.now() - lastHiddenAt < WARM_WINDOW
 	hoverTimeout = setTimeout(async () => {
 		hoverTimeout = null
 		teleportTarget.value = getTopLayerContainer(triggerRef.value)
@@ -177,13 +199,17 @@ function scheduleShow() {
 
 		await nextTick()
 		await updatePosition()
-	}, HOVER_DELAY)
+	}, isWarm ? 0 : HOVER_DELAY)
 }
 
 function hide() {
 	if (hoverTimeout) {
 		clearTimeout(hoverTimeout)
 		hoverTimeout = null
+	}
+
+	if (showTooltip.value) {
+		lastHiddenAt = Date.now()
 	}
 
 	showTooltip.value = false
@@ -315,7 +341,8 @@ onUnmounted(hide)
 	color: var(--grey-600);
 }
 
-.task-glance-created {
+.task-glance-created,
+.task-glance-updated {
 	display: flex;
 	align-items: center;
 	gap: 0.5rem;

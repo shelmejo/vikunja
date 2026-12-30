@@ -53,7 +53,7 @@ func GetUserWebhooks(c *echo.Context) error {
 
 	userIDs := []int64{}
 	for _, w := range ws {
-		userIDs = append(userIDs, w.CreatedByID)
+		userIDs = append(userIDs, w.CreatedByID, w.OwnerID)
 	}
 
 	users, err := user.GetUsersByIDs(s, userIDs)
@@ -67,6 +67,9 @@ func GetUserWebhooks(c *echo.Context) error {
 		w.BasicAuthPassword = ""
 		if createdBy, has := users[w.CreatedByID]; has {
 			w.CreatedBy = createdBy
+		}
+		if owner, has := users[w.OwnerID]; has {
+			w.Owner = owner
 		}
 	}
 
@@ -143,6 +146,7 @@ func UpdateUserWebhook(c *echo.Context) error {
 	if err := c.Bind(w); err != nil {
 		return err
 	}
+	w.UserID = u.ID
 
 	s := db.NewSession()
 	defer s.Close()
@@ -195,6 +199,7 @@ func DeleteUserWebhook(c *echo.Context) error {
 	if err := c.Bind(w); err != nil {
 		return err
 	}
+	w.UserID = u.ID
 
 	s := db.NewSession()
 	defer s.Close()

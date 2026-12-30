@@ -45,6 +45,7 @@ import {
 	faGripLines,
 	faHeader,
 	faHistory,
+	faHourglassEnd,
 	faImage,
 	faKeyboard,
 	faLayerGroup,
@@ -73,6 +74,7 @@ import {
 	faTags,
 	faTasks,
 	faTh,
+	faTableList,
 	faTimes,
 	faTrashAlt,
 	faUser,
@@ -88,6 +90,10 @@ import {
 	faTable,
 	faVolumeHigh,
 	faX, faArrowTurnDown, faListCheck, faXmark, faXmarksLines, faFont, faRulerHorizontal, faUnderline,
+	faChevronUp,
+	faUmbrellaBeach,
+	faCalendarPlus,
+	faFlagCheckered,
 } from '@fortawesome/free-solid-svg-icons'
 import {
 	faBellSlash,
@@ -101,6 +107,7 @@ import {
 	faSun,
 	faTimesCircle,
 	faCircleQuestion, faFaceLaugh,
+	faCalendarCheck,
 } from '@fortawesome/free-regular-svg-icons'
 import {FontAwesomeIcon} from '@fortawesome/vue-fontawesome'
 
@@ -159,6 +166,7 @@ library.add(faForward)
 library.add(faGripLines)
 library.add(faHeader)
 library.add(faHistory)
+library.add(faHourglassEnd)
 library.add(faImage)
 library.add(faKeyboard)
 library.add(faLayerGroup)
@@ -190,6 +198,7 @@ library.add(faTachometerAlt)
 library.add(faTags)
 library.add(faTasks)
 library.add(faTh)
+library.add(faTableList)
 library.add(faTimes)
 library.add(faTimesCircle)
 library.add(faTrashAlt)
@@ -210,6 +219,11 @@ library.add(faXmarksLines)
 library.add(faFont)
 library.add(faRulerHorizontal)
 library.add(faUnderline)
+library.add(faChevronUp)
+library.add(faUmbrellaBeach)
+library.add(faCalendarPlus)
+library.add(faFlagCheckered)
+library.add(faCalendarCheck)
 library.add(faFaceLaugh)
 library.add(faExclamation)
 library.add(faArrowUpRightFromSquare)

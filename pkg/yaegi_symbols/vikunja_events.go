@@ -13,27 +13,30 @@ import (
 func init() {
 	Symbols["code.vikunja.io/api/pkg/events/events"] = map[string]reflect.Value{
 		// function, constant and variable definitions
-		"AssertDispatched":       reflect.ValueOf(events.AssertDispatched),
-		"CleanupPending":         reflect.ValueOf(events.CleanupPending),
-		"ClearDispatchedEvents":  reflect.ValueOf(events.ClearDispatchedEvents),
-		"CountDispatchedEvents":  reflect.ValueOf(events.CountDispatchedEvents),
-		"Dispatch":               reflect.ValueOf(events.Dispatch),
-		"DispatchOnCommit":       reflect.ValueOf(events.DispatchOnCommit),
-		"DispatchPending":        reflect.ValueOf(events.DispatchPending),
-		"DispatchWithContext":    reflect.ValueOf(events.DispatchWithContext),
-		"Fake":                   reflect.ValueOf(events.Fake),
-		"GetDispatchedEvents":    reflect.ValueOf(events.GetDispatchedEvents),
-		"InitEvents":             reflect.ValueOf(events.InitEvents),
-		"InitEventsForTesting":   reflect.ValueOf(events.InitEventsForTesting),
-		"MetadataKeyIP":          reflect.ValueOf(constant.MakeFromLiteral("\"request_ip\"", token.STRING, 0)),
-		"MetadataKeyRequestID":   reflect.ValueOf(constant.MakeFromLiteral("\"request_id\"", token.STRING, 0)),
-		"MetadataKeyUserAgent":   reflect.ValueOf(constant.MakeFromLiteral("\"request_user_agent\"", token.STRING, 0)),
-		"RegisterListener":       reflect.ValueOf(events.RegisterListener),
-		"RequestMetaFromContext": reflect.ValueOf(events.RequestMetaFromContext),
-		"TestListener":           reflect.ValueOf(events.TestListener),
-		"Unfake":                 reflect.ValueOf(events.Unfake),
-		"WaitForPendingHandlers": reflect.ValueOf(events.WaitForPendingHandlers),
-		"WithRequestMeta":        reflect.ValueOf(events.WithRequestMeta),
+		"AssertDispatched":           reflect.ValueOf(events.AssertDispatched),
+		"CleanupPending":             reflect.ValueOf(events.CleanupPending),
+		"ClearDispatchedEvents":      reflect.ValueOf(events.ClearDispatchedEvents),
+		"CountDispatchedEvents":      reflect.ValueOf(events.CountDispatchedEvents),
+		"Dispatch":                   reflect.ValueOf(events.Dispatch),
+		"DispatchOnCommit":           reflect.ValueOf(events.DispatchOnCommit),
+		"DispatchPending":            reflect.ValueOf(events.DispatchPending),
+		"DispatchWithContext":        reflect.ValueOf(events.DispatchWithContext),
+		"Fake":                       reflect.ValueOf(events.Fake),
+		"GetDispatchedEvents":        reflect.ValueOf(events.GetDispatchedEvents),
+		"InitEvents":                 reflect.ValueOf(events.InitEvents),
+		"InitEventsForTesting":       reflect.ValueOf(events.InitEventsForTesting),
+		"ListenersFor":               reflect.ValueOf(events.ListenersFor),
+		"MetadataKeyIP":              reflect.ValueOf(constant.MakeFromLiteral("\"request_ip\"", token.STRING, 0)),
+		"MetadataKeyRequestID":       reflect.ValueOf(constant.MakeFromLiteral("\"request_id\"", token.STRING, 0)),
+		"MetadataKeyUserAgent":       reflect.ValueOf(constant.MakeFromLiteral("\"request_user_agent\"", token.STRING, 0)),
+		"MetadataSkipErrorReporting": reflect.ValueOf(constant.MakeFromLiteral("\"skip_error_reporting\"", token.STRING, 0)),
+		"OnCommit":                   reflect.ValueOf(events.OnCommit),
+		"RegisterListener":           reflect.ValueOf(events.RegisterListener),
+		"RequestMetaFromContext":     reflect.ValueOf(events.RequestMetaFromContext),
+		"TestListener":               reflect.ValueOf(events.TestListener),
+		"Unfake":                     reflect.ValueOf(events.Unfake),
+		"WaitForPendingHandlers":     reflect.ValueOf(events.WaitForPendingHandlers),
+		"WithRequestMeta":            reflect.ValueOf(events.WithRequestMeta),
 
 		// type definitions
 		"Event":       reflect.ValueOf((*events.Event)(nil)),
@@ -52,9 +55,7 @@ type _code_vikunja_io_api_pkg_events_Event struct {
 	WName  func() string
 }
 
-func (W _code_vikunja_io_api_pkg_events_Event) Name() string {
-	return W.WName()
-}
+func (W _code_vikunja_io_api_pkg_events_Event) Name() string { return W.WName() }
 
 // _code_vikunja_io_api_pkg_events_Listener is an interface wrapper for Listener type
 type _code_vikunja_io_api_pkg_events_Listener struct {
@@ -66,6 +67,4 @@ type _code_vikunja_io_api_pkg_events_Listener struct {
 func (W _code_vikunja_io_api_pkg_events_Listener) Handle(msg *message.Message) error {
 	return W.WHandle(msg)
 }
-func (W _code_vikunja_io_api_pkg_events_Listener) Name() string {
-	return W.WName()
-}
+func (W _code_vikunja_io_api_pkg_events_Listener) Name() string { return W.WName() }

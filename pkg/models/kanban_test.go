@@ -17,6 +17,7 @@
 package models
 
 import (
+	"strings"
 	"testing"
 
 	"xorm.io/xorm"
@@ -152,6 +153,277 @@ func TestBucket_ReadAll(t *testing.T) {
 		assert.NotNil(t, buckets[0].CreatedBy)
 		assert.Equal(t, int64(-2), buckets[0].CreatedByID)
 	})
+	t.Run("filter mode bucket search does not leak into other buckets", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Basic", Filter: &TaskCollection{Search: "basic"}},
+				{Title: "Prioritized", Filter: &TaskCollection{Filter: "priority > 0"}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		// Buckets are iterated in map order, so repeat to hit the leaking order reliably.
+		for range 10 {
+			b := &TaskCollection{
+				ProjectViewID: 4,
+				ProjectID:     1,
+			}
+			result, _, _, err := b.ReadAll(s, testuser, "", -1, 0)
+			require.NoError(t, err)
+
+			buckets := result.([]*Bucket)
+			require.Len(t, buckets, 2)
+			taskIDs := func(b *Bucket) []int64 {
+				ids := make([]int64, 0, len(b.Tasks))
+				for _, task := range b.Tasks {
+					ids = append(ids, task.ID)
+				}
+				return ids
+			}
+			require.ElementsMatch(t, []int64{10, 11, 12}, taskIDs(buckets[0]))
+			require.ElementsMatch(t, []int64{3, 4}, taskIDs(buckets[1]))
+		}
+	})
+	t.Run("filter mode single bucket load applies the bucket search", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Basic", Filter: &TaskCollection{Search: "basic"}},
+				{Title: "Done", Filter: &TaskCollection{Search: "done"}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		taskIDs := func(tasks []*Task) []int64 {
+			ids := make([]int64, 0, len(tasks))
+			for _, task := range tasks {
+				ids = append(ids, task.ID)
+			}
+			return ids
+		}
+
+		board := &TaskCollection{ProjectViewID: 4, ProjectID: 1}
+		result, _, _, err := board.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int64{10, 11, 12}, taskIDs(result.([]*Bucket)[0].Tasks))
+
+		single := &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: "bucket_id = 0"}
+		result, _, _, err = single.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int64{10, 11, 12}, taskIDs(result.([]*Task)))
+
+		both := &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: "bucket_id = 0 && bucket_id = 1"}
+		_, _, _, err = both.ReadAll(s, testuser, "", -1, 0)
+		assert.True(t, IsErrInvalidFilterExpression(err), "%v", err)
+	})
+	t.Run("filter mode task in several buckets has details in each", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Label 4", Filter: &TaskCollection{Filter: "labels in 4"}},
+				{Title: "Label 4 again", Filter: &TaskCollection{Filter: "labels in 4"}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		// Buckets are iterated in map order, so repeat to hit every order.
+		for range 10 {
+			b := &TaskCollection{
+				ProjectViewID: 4,
+				ProjectID:     1,
+			}
+			result, _, _, err := b.ReadAll(s, testuser, "", -1, 0)
+			require.NoError(t, err)
+
+			buckets := result.([]*Bucket)
+			require.Len(t, buckets, 2)
+			for _, bucket := range buckets {
+				var found bool
+				for _, task := range bucket.Tasks {
+					if task.ID != 1 {
+						continue
+					}
+					found = true
+					assert.Equal(t, bucket.ID, task.BucketID)
+					require.Len(t, task.Labels, 1, "bucket %s", bucket.Title)
+					assert.Equal(t, int64(4), task.Labels[0].ID)
+				}
+				assert.True(t, found, "task 1 missing in bucket %s", bucket.Title)
+			}
+		}
+	})
+	t.Run("filter mode buckets use their own include nulls setting", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			Filter:                  &TaskCollection{Filter: "done = false", FilterIncludeNulls: true},
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Labelled", Filter: &TaskCollection{Filter: "labels in 4"}},
+				{Title: "Labelled or none", Filter: &TaskCollection{Filter: "labels in 4", FilterIncludeNulls: true}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		taskIDs := func(tasks []*Task) []int64 {
+			ids := make([]int64, 0, len(tasks))
+			for _, task := range tasks {
+				ids = append(ids, task.ID)
+			}
+			return ids
+		}
+
+		b := &TaskCollection{ProjectViewID: 4, ProjectID: 1}
+		result, _, _, err := b.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		buckets := result.([]*Bucket)
+		require.Len(t, buckets, 2)
+		assert.Equal(t, []int64{1}, taskIDs(buckets[0].Tasks))
+		assert.ElementsMatch(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 27, 28, 29, 30, 31, 33, 47, 48}, taskIDs(buckets[1].Tasks))
+
+		single := &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: "bucket_id = 0"}
+		result, _, _, err = single.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{1}, taskIDs(result.([]*Task)))
+
+		single = &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: "bucket_id = 1"}
+		result, _, _, err = single.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 27, 28, 29, 30, 31, 33, 47, 48}, taskIDs(result.([]*Task)))
+	})
+	t.Run("filter mode empty bucket filter is rejected under or", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Labelled", Filter: &TaskCollection{Filter: "labels in 4"}},
+				{Title: "Everything", Filter: &TaskCollection{}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		for _, filter := range []string{"bucket_id = 0 || bucket_id = 1", "bucket_id = 1 || bucket_id = 0", "(bucket_id = 1) || bucket_id = 0"} {
+			tc := &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: filter}
+			_, _, _, err := tc.ReadAll(s, testuser, "", -1, 0)
+			assert.True(t, IsErrInvalidFilterExpression(err), "%s: %v", filter, err)
+		}
+
+		tc := &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: "bucket_id = 1"}
+		result, _, _, err := tc.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		ids := []int64{}
+		for _, task := range result.([]*Task) {
+			ids = append(ids, task.ID)
+		}
+		assert.ElementsMatch(t, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 27, 28, 29, 30, 31, 33, 47, 48}, ids)
+	})
+	t.Run("repeated bucket_id refs count toward the filter size cap", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		bucketFilter := strings.Repeat("priority > 0 || ", 64) + "priority > 0"
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Long", Filter: &TaskCollection{Filter: bucketFilter}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		filter := strings.Repeat("bucket_id = 0 || ", maxFilterBytes/len(bucketFilter)) + "bucket_id = 0"
+		require.Less(t, len(filter), maxFilterBytes)
+
+		tc := &TaskCollection{ProjectViewID: 4, ProjectID: 1, Filter: filter}
+		_, _, _, err := tc.ReadAll(s, testuser, "", -1, 0)
+		assert.True(t, IsErrFilterTooComplex(err))
+	})
+	t.Run("bucket list leaves count empty without expand", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		b := &Bucket{ProjectViewID: 4, ProjectID: 1}
+		result, _, _, err := b.ReadAll(s, &user.User{ID: 1}, "", 0, 0)
+		require.NoError(t, err)
+
+		for _, bucket := range result.([]*Bucket) {
+			assert.Equal(t, int64(0), bucket.Count, "bucket %d", bucket.ID)
+		}
+	})
+	t.Run("bucket list fills count with expand", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		tc := &TaskCollection{ProjectViewID: 4, ProjectID: 1}
+		withTasks, _, _, err := tc.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		expected := map[int64]int64{}
+		for _, b := range withTasks.([]*Bucket) {
+			expected[b.ID] = b.Count
+		}
+
+		b := &Bucket{ProjectViewID: 4, ProjectID: 1, Expand: BucketExpandableCount}
+		result, _, _, err := b.ReadAll(s, testuser, "", 0, 0)
+		require.NoError(t, err)
+
+		buckets := result.([]*Bucket)
+		require.Len(t, buckets, 3)
+		assert.Equal(t, int64(11), buckets[0].Count)
+		for _, bucket := range buckets {
+			assert.Equal(t, expected[bucket.ID], bucket.Count, "bucket %d", bucket.ID)
+		}
+	})
 }
 
 func TestBucket_Delete(t *testing.T) {
@@ -223,6 +495,83 @@ func TestBucket_Delete(t *testing.T) {
 			"id":             b.ProjectViewID,
 			"done_bucket_id": 0,
 		}, false)
+	})
+}
+
+// GHSA-p697-wq4x-grpj
+func TestBucket_Create(t *testing.T) {
+	u := &user.User{ID: 1}
+
+	fillView := func(t *testing.T, s *xorm.Session, viewID int64, upTo int) {
+		t.Helper()
+		existing, err := s.Where("project_view_id = ?", viewID).Count(&Bucket{})
+		require.NoError(t, err)
+		for i := int(existing); i < upTo; i++ {
+			_, err = s.Insert(&Bucket{Title: "filler", ProjectViewID: viewID, CreatedByID: u.ID})
+			require.NoError(t, err)
+		}
+	}
+
+	t.Run("below the cap", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		fillView(t, s, 4, maxBucketsPerView-1)
+		b := &Bucket{
+			Title:         "last one",
+			ProjectID:     1,
+			ProjectViewID: 4,
+		}
+		can, err := b.CanCreate(s, u)
+		require.NoError(t, err)
+		require.True(t, can)
+		require.NoError(t, b.Create(s, u))
+	})
+	t.Run("at the cap", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		fillView(t, s, 4, maxBucketsPerView)
+		b := &Bucket{
+			Title:         "one too many",
+			ProjectID:     1,
+			ProjectViewID: 4,
+		}
+		can, err := b.CanCreate(s, u)
+		require.Error(t, err)
+		assert.True(t, IsErrTooManyBuckets(err))
+		assert.False(t, can)
+	})
+	t.Run("at the cap without permission", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		fillView(t, s, 4, maxBucketsPerView)
+		b := &Bucket{
+			ProjectID:     1,
+			ProjectViewID: 4,
+		}
+		can, err := b.CanCreate(s, &user.User{ID: 2})
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+	t.Run("create itself is uncapped for import and duplication", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		fillView(t, s, 4, maxBucketsPerView)
+		b := &Bucket{
+			Title:         "imported",
+			ProjectViewID: 4,
+		}
+		require.NoError(t, b.Create(s, u))
+		count, err := s.Where("project_view_id = ?", 4).Count(&Bucket{})
+		require.NoError(t, err)
+		assert.Equal(t, int64(maxBucketsPerView+1), count)
 	})
 }
 
@@ -319,7 +668,7 @@ func TestBucket_CanUpdate(t *testing.T) {
 		s := db.NewSession()
 		defer s.Close()
 
-		b := &Bucket{ID: 19, ProjectID: 21}
+		b := &Bucket{ID: 19, ProjectID: 21, ProjectViewID: 84}
 		_, err := b.CanUpdate(s, &user.User{ID: 1})
 		assert.True(t, IsErrProjectIsArchived(err))
 	})
@@ -328,7 +677,7 @@ func TestBucket_CanUpdate(t *testing.T) {
 		s := db.NewSession()
 		defer s.Close()
 
-		b := &Bucket{ID: 20, ProjectID: 22}
+		b := &Bucket{ID: 20, ProjectID: 22, ProjectViewID: 88}
 		_, err := b.CanUpdate(s, &user.User{ID: 1})
 		assert.True(t, IsErrProjectIsArchived(err))
 	})
@@ -337,9 +686,55 @@ func TestBucket_CanUpdate(t *testing.T) {
 		s := db.NewSession()
 		defer s.Close()
 
-		b := &Bucket{ID: 1, ProjectID: 1}
+		b := &Bucket{ID: 1, ProjectID: 1, ProjectViewID: 4}
 		can, err := b.CanUpdate(s, &user.User{ID: 1})
 		require.NoError(t, err)
 		assert.True(t, can)
+	})
+	t.Run("bucket of another view in the same project", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		// Bucket 1 lives on view 4; view 1 is another view of project 1.
+		b := &Bucket{ID: 1, ProjectID: 1, ProjectViewID: 1}
+		can, err := b.CanUpdate(s, &user.User{ID: 1})
+		require.Error(t, err)
+		assert.True(t, IsErrBucketDoesNotBelongToProject(err))
+		assert.False(t, can)
+	})
+}
+
+func TestBucket_CanDelete(t *testing.T) {
+	t.Run("bucket of the url view", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		b := &Bucket{ID: 1, ProjectID: 1, ProjectViewID: 4}
+		can, err := b.CanDelete(s, &user.User{ID: 1})
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+	t.Run("bucket of another view in the same project", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		b := &Bucket{ID: 1, ProjectID: 1, ProjectViewID: 1}
+		can, err := b.CanDelete(s, &user.User{ID: 1})
+		require.Error(t, err)
+		assert.True(t, IsErrBucketDoesNotBelongToProject(err))
+		assert.False(t, can)
+	})
+	t.Run("no write access", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		b := &Bucket{ID: 1, ProjectID: 1, ProjectViewID: 4}
+		can, err := b.CanDelete(s, &user.User{ID: 15})
+		require.NoError(t, err)
+		assert.False(t, can)
 	})
 }

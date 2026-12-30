@@ -19,9 +19,11 @@ package webtests
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/keyvalue"
 
 	"github.com/stretchr/testify/assert"
@@ -43,9 +45,7 @@ func TestHumaUserShow(t *testing.T) {
 	body := rec.Body.String()
 	assert.Contains(t, body, `"id":1`)
 	assert.Contains(t, body, `"username":"user1"`)
-	// Like v1, /user does not disclose the email (GetUserByID strips it); the
-	// json:"email,omitempty" tag then drops the field entirely.
-	assert.NotContains(t, body, `"email":""`)
+	assert.Contains(t, body, `"email":"user1@example.com"`)
 	// Computed account facts v1 returned alongside the user object.
 	assert.Contains(t, body, `"auth_provider":"local"`)
 	assert.Contains(t, body, `"is_local_user":true`)
@@ -58,6 +58,11 @@ func TestHumaUserShow(t *testing.T) {
 	t.Run("Unauthenticated", func(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodGet, "/api/v2/user", "", "", "")
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+	t.Run("Link share does not see the sharer's email", func(t *testing.T) {
+		rec := humaRequest(t, e, http.MethodGet, "/api/v2/user", "", linkShareToken(t, 1, "test", 1, models.PermissionRead), "")
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "@example.com")
 	})
 }
 
@@ -222,6 +227,76 @@ func TestHumaUserUpdateSettings(t *testing.T) {
 	})
 }
 
+func TestHumaUserSettings_Patch(t *testing.T) {
+	e, err := setupTestEnv()
+	require.NoError(t, err)
+	token := humaTokenFor(t, &testuser1)
+	const path = "/api/v2/user/settings/general"
+
+	readSettings := func(t *testing.T) map[string]any {
+		t.Helper()
+		rec := humaRequest(t, e, http.MethodGet, path, "", token, "")
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &settings))
+		return settings
+	}
+
+	rec := humaRequest(t, e, http.MethodPut, path, `{
+		"name":"Before Patch",
+		"week_start":1,
+		"overdue_tasks_reminders_time":"10:00",
+		"timezone":"Europe/Berlin",
+		"frontend_settings":{"sidebar_width":300,"color_schema":"dark"}
+	}`, token, "")
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	t.Run("Get returns the stored settings", func(t *testing.T) {
+		settings := readSettings(t)
+		assert.Equal(t, "Before Patch", settings["name"])
+		assert.InDelta(t, 1, settings["week_start"], 0)
+		assert.Equal(t, "10:00", settings["overdue_tasks_reminders_time"])
+		assert.Equal(t, "Europe/Berlin", settings["timezone"])
+		assert.Equal(t, map[string]any{
+			"sidebar_width": float64(300),
+			"color_schema":  "dark",
+		}, settings["frontend_settings"])
+	})
+	t.Run("Patch keeps fields it does not mention", func(t *testing.T) {
+		rec := humaRequest(t, e, http.MethodPatch, path, `{"name":"Patched"}`, token, "application/merge-patch+json")
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+		settings := readSettings(t)
+		assert.Equal(t, "Patched", settings["name"])
+		assert.InDelta(t, 1, settings["week_start"], 0)
+		assert.Equal(t, "10:00", settings["overdue_tasks_reminders_time"])
+		assert.Equal(t, "Europe/Berlin", settings["timezone"])
+		assert.Equal(t, map[string]any{
+			"sidebar_width": float64(300),
+			"color_schema":  "dark",
+		}, settings["frontend_settings"])
+	})
+	t.Run("Patch merges into frontend settings", func(t *testing.T) {
+		rec := humaRequest(t, e, http.MethodPatch, path, `{"frontend_settings":{"sidebar_width":400}}`, token, "application/merge-patch+json")
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+		settings := readSettings(t)
+		assert.Equal(t, "Patched", settings["name"])
+		assert.InDelta(t, 1, settings["week_start"], 0)
+		assert.Equal(t, map[string]any{
+			"sidebar_width": float64(400),
+			"color_schema":  "dark",
+		}, settings["frontend_settings"])
+	})
+	t.Run("Unauthenticated", func(t *testing.T) {
+		rec := humaRequest(t, e, http.MethodGet, path, "", "", "")
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "body: %s", rec.Body.String())
+
+		rec = humaRequest(t, e, http.MethodPatch, path, `{"name":"x"}`, "", "application/merge-patch+json")
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "body: %s", rec.Body.String())
+	})
+}
+
 func TestHumaUserAvatarProvider(t *testing.T) {
 	e, err := setupTestEnv()
 	require.NoError(t, err)
@@ -262,4 +337,27 @@ func TestHumaUserTimezones(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &zones))
 	assert.NotEmpty(t, zones)
 	assert.Contains(t, zones, "Europe/Berlin")
+}
+
+func TestDisplayNameLimit(t *testing.T) {
+	e, err := setupTestEnv()
+	require.NoError(t, err)
+	token := humaTokenFor(t, &testuser1)
+	for version, method := range map[string]string{"v1": http.MethodPost, "v2": http.MethodPut} {
+		rec := humaRequest(t, e, method, "/api/"+version+"/user/settings/general", `{"name":"`+strings.Repeat("a", 251)+`","timezone":"UTC","overdue_tasks_reminders_time":"10:00"}`, token, "")
+		want := http.StatusUnprocessableEntity
+		if version == "v1" {
+			want = http.StatusPreconditionFailed
+		}
+		require.Equal(t, want, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "name")
+		rec = humaRequest(t, e, method, "/api/"+version+"/user/bots/25", `{"name":"`+strings.Repeat("a", 251)+`","status":0}`, humaTokenFor(t, &botOwnerA), "")
+		require.Equal(t, want, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "name")
+
+		rec = humaRequest(t, e, method, "/api/"+version+"/user/settings/general", `{"name":"`+strings.Repeat("Ä", 250)+`","timezone":"UTC","overdue_tasks_reminders_time":"10:00"}`, token, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		rec = humaRequest(t, e, method, "/api/"+version+"/user/bots/25", `{"name":"`+strings.Repeat("Ä", 250)+`","status":0}`, humaTokenFor(t, &botOwnerA), "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
 }

@@ -19,6 +19,7 @@ package models
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,7 +41,7 @@ type TaskPosition struct {
 	// The ID of the task this position is for
 	TaskID int64 `xorm:"bigint not null index unique(task_view)" json:"task_id" param:"task" readOnly:"true" doc:"The numeric id of the task this position belongs to. Taken from the URL; ignored in the request body."`
 	// The project view this task is related to
-	ProjectViewID int64 `xorm:"bigint not null index unique(task_view) index(view_position)" json:"project_view_id" doc:"The id of the project view this position applies to. Positions are stored per view, so the same task has an independent position in each of its project's views."`
+	ProjectViewID int64 `xorm:"bigint not null index unique(task_view) index(view_position)" json:"project_view_id" doc:"The id of the project view this position applies to. Positions are stored per view, so the same task has an independent position in each of its project's views. A view of an ancestor project (except kanban) is accepted too, for tasks listed there through include_subprojects."`
 	// The position of the task - any task project can be sorted as usual by this parameter.
 	// When accessing tasks via kanban buckets, this is primarily used to sort them based on a range
 	// We're using a float64 here to make it possible to put any task within any two other tasks (by changing the number).
@@ -74,17 +75,9 @@ func (tp *TaskPosition) CanUpdate(s *xorm.Session, a web.Auth) (bool, error) {
 		return false, err
 	}
 
-	// Saved-filter views also require the task to match the filter.
-	if filterID := GetSavedFilterIDFromProjectID(view.ProjectID); filterID > 0 {
-		return tp.canPositionTaskInSavedFilterView(s, a, view, filterID)
-	}
-
-	task, err := GetTaskByIDSimple(s, tp.TaskID)
-	if err != nil {
+	fits, err := taskFitsView(s, a, view, tp.TaskID)
+	if err != nil || !fits {
 		return false, err
-	}
-	if view.ProjectID != task.ProjectID {
-		return false, nil
 	}
 	canRead, _, err := view.CanRead(s, a)
 	if err != nil {
@@ -93,8 +86,43 @@ func (tp *TaskPosition) CanUpdate(s *xorm.Session, a web.Auth) (bool, error) {
 	return canRead, nil
 }
 
+func lockTaskInView(s *xorm.Session, a web.Auth, view *ProjectView, taskID int64) error {
+	if _, err := lockTaskForWrite(s, a, taskID); err != nil {
+		return err
+	}
+	fits, err := taskFitsView(s, a, view, taskID)
+	if err != nil {
+		return err
+	}
+	if !fits {
+		return ErrGenericForbidden{}
+	}
+	return nil
+}
+
+func taskFitsView(s *xorm.Session, a web.Auth, view *ProjectView, taskID int64) (bool, error) {
+	if filterID := GetSavedFilterIDFromProjectID(view.ProjectID); filterID > 0 {
+		return taskMatchesSavedFilterView(s, a, view, filterID, taskID)
+	}
+
+	task, err := GetTaskByIDSimple(s, taskID)
+	if err != nil {
+		return false, err
+	}
+	if view.ProjectID == task.ProjectID {
+		return true, nil
+	}
+
+	// include_subprojects lists descendants' tasks in the parent's views, except kanban,
+	// where they have no bucket.
+	if view.ViewKind == ProjectViewKindKanban {
+		return false, nil
+	}
+	return s.Exist(&ProjectAncestor{AncestorID: view.ProjectID, ProjectID: task.ProjectID})
+}
+
 // Reuse fetch matching so relative dates use the saved filter owner's timezone.
-func (tp *TaskPosition) canPositionTaskInSavedFilterView(s *xorm.Session, a web.Auth, view *ProjectView, filterID int64) (bool, error) {
+func taskMatchesSavedFilterView(s *xorm.Session, a web.Auth, view *ProjectView, filterID, taskID int64) (bool, error) {
 	sf := &SavedFilter{ID: filterID}
 	canRead, _, err := sf.CanRead(s, a)
 	if err != nil {
@@ -108,7 +136,7 @@ func (tp *TaskPosition) canPositionTaskInSavedFilterView(s *xorm.Session, a web.
 	if err != nil {
 		return false, err
 	}
-	task, err := GetTaskByIDSimple(s, tp.TaskID)
+	task, err := GetTaskByIDSimple(s, taskID)
 	if err != nil {
 		return false, err
 	}
@@ -172,12 +200,10 @@ func upsertTaskPosition(s *xorm.Session, tp *TaskPosition) (err error) {
 // via drag & drop in between — and the caller's value is stale, so the row is
 // kept as is.
 //
-// The recalculation paths pass true: they rewrite every position in the view,
-// so their values are authoritative. They hold the view lock, but writers of
-// the first kind deliberately don't take it and can slip a row in between the
-// recalculation's delete and reinsert (invisible to the delete's snapshot
-// under READ COMMITTED). A plain insert would then fail on the unique index;
-// overwriting resolves the race with the recalculated value instead.
+// The recalculation paths pass true: their values are authoritative and win
+// over a row committed between the recalculation's delete and reinsert
+// (invisible to the delete's snapshot under READ COMMITTED), which a plain
+// insert would trip over on the unique index.
 func bulkInsertTaskPositions(s *xorm.Session, positions []*TaskPosition, overwrite bool) (err error) {
 	// Keep statements well below the parameter limits of all supported databases.
 	const batchSize = 100
@@ -225,8 +251,10 @@ func bulkInsertTaskPositions(s *xorm.Session, positions []*TaskPosition, overwri
 // concurrent transactions which rewrite the positions of the same view.
 // Without it, two transactions can both delete the old position rows and then
 // insert overlapping new ones, violating the unique index on
-// (task_id, project_view_id). SQLite allows only a single writer at a time and
-// does not support FOR UPDATE, so no explicit lock is needed there.
+// (task_id, project_view_id). Every transaction writing positions of a view has
+// to take this lock before its first write, see lockViewsForPositionUpdate.
+// SQLite allows only a single writer at a time and does not support FOR UPDATE,
+// so no explicit lock is needed there.
 func lockPositionsForViewUpdate(s *xorm.Session, viewID int64) (err error) {
 	if db.Type() == schemas.SQLITE {
 		return nil
@@ -237,18 +265,56 @@ func lockPositionsForViewUpdate(s *xorm.Session, viewID int64) (err error) {
 	return
 }
 
-// updateTaskPosition is the internal function that performs the task position update logic
-// without dispatching events. This is used by moveTaskToDoneBuckets to avoid duplicate events.
-func updateTaskPosition(s *xorm.Session, a web.Auth, tp *TaskPosition) (err error) {
-	if tp.Position < MinPositionSpacing {
-		// The recalculation below will need the view lock anyway. Taking it
-		// before the upsert keeps the lock order consistent with concurrent
-		// recalculations (view lock first, then position rows), avoiding a
-		// lock-order deadlock.
-		err = lockPositionsForViewUpdate(s, tp.ProjectViewID)
+// lockViewsForPositionUpdate takes the lock of lockPositionsForViewUpdate for a
+// whole set of views, always by ascending view id. Every transaction writing
+// task_positions must lock all views it touches up front and in this order —
+// writing a row first and taking a view lock later inverts the order against a
+// concurrent recalculation and deadlocks (Sentry API-CLOUD-48).
+func lockViewsForPositionUpdate(s *xorm.Session, views []*ProjectView) (err error) {
+	for _, id := range viewLockOrder(views) {
+		err = lockPositionsForViewUpdate(s, id)
 		if err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// viewLockOrder returns the view ids to lock, ascending and deduplicated.
+func viewLockOrder(views []*ProjectView) []int64 {
+	ids := make([]int64, 0, len(views))
+	for _, view := range views {
+		ids = append(ids, view.ID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func lockProjectViewsForPositionUpdate(s *xorm.Session, projectIDs ...int64) (views []*ProjectView, err error) {
+	seen := make(map[int64]bool, len(projectIDs))
+	for _, projectID := range projectIDs {
+		if seen[projectID] {
+			continue
+		}
+		seen[projectID] = true
+
+		projectViews, err := getViewsForProject(s, projectID)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, projectViews...)
+	}
+
+	return views, lockViewsForPositionUpdate(s, views)
+}
+
+// updateTaskPosition is the internal function that performs the task position update logic
+// without dispatching events. This is used by moveTaskToDoneBuckets to avoid duplicate events.
+func updateTaskPosition(s *xorm.Session, a web.Auth, tp *TaskPosition) (err error) {
+	err = lockPositionsForViewUpdate(s, tp.ProjectViewID)
+	if err != nil {
+		return err
 	}
 
 	err = upsertTaskPosition(s, tp)
@@ -277,6 +343,9 @@ func updateTaskPosition(s *xorm.Session, a web.Auth, tp *TaskPosition) (err erro
 
 	if len(conflicts) > 1 {
 		err = resolveTaskPositionConflicts(s, tp.ProjectViewID, conflicts)
+		if IsErrNeedsFullRecalculation(err) {
+			err = recalculateTaskPositionsForRepair(s, &ProjectView{ID: tp.ProjectViewID})
+		}
 		if err != nil {
 			return err
 		}
@@ -301,6 +370,17 @@ func updateTaskPosition(s *xorm.Session, a web.Auth, tp *TaskPosition) (err erro
 // @Failure 500 {object} models.Message "Internal error"
 // @Router /tasks/{id}/position [post]
 func (tp *TaskPosition) Update(s *xorm.Session, a web.Auth) (err error) {
+	view, err := GetProjectViewByID(s, tp.ProjectViewID)
+	if err != nil {
+		return err
+	}
+	if err = lockViewsForPositionUpdate(s, []*ProjectView{view}); err != nil {
+		return err
+	}
+	if err = lockTaskInView(s, a, view, tp.TaskID); err != nil {
+		return err
+	}
+
 	err = updateTaskPosition(s, a, tp)
 	if err != nil {
 		return err
@@ -358,9 +438,24 @@ func RecalculateTaskPositions(s *xorm.Session, view *ProjectView, a web.Auth) (e
 	if err != nil {
 		return err
 	}
+	if len(projects) == 0 {
+		return nil
+	}
 
 	for _, p := range projects {
 		opts.projectIDs = append(opts.projectIDs, p.ID)
+	}
+
+	if view.ProjectID > 0 && view.ViewKind != ProjectViewKindKanban {
+		// Ignores access so the rows do not depend on who triggers the recalc.
+		descendantIDs, err := subtreeIDs(s, view.ProjectID, builder.And(
+			builder.Gt{"project_ancestors.depth": 0},
+			builder.IsNull{"projects.deleted_at"},
+		))
+		if err != nil {
+			return err
+		}
+		opts.projectIDs = append(opts.projectIDs, descendantIDs...)
 	}
 
 	dbSearcher := &dbTaskSearcher{
@@ -423,6 +518,39 @@ func getPositionsForView(s *xorm.Session, view *ProjectView) (positions []*TaskP
 		Where("project_view_id = ?", view.ID).
 		Find(&positions)
 	return
+}
+
+// AddPositionsToTasks fills Positions with each task's stored position in every
+// view of its own project.
+func AddPositionsToTasks(s *xorm.Session, tasks []*Task) error {
+	taskMap := make(map[int64]*Task, len(tasks))
+	ids := make([]int64, 0, len(tasks))
+	for _, t := range tasks {
+		if t == nil {
+			continue
+		}
+		taskMap[t.ID] = t
+		ids = append(ids, t.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	positions := []*TaskPosition{}
+	err := s.
+		Select("task_positions.*").
+		Join("INNER", "tasks", "tasks.id = task_positions.task_id").
+		Join("INNER", "project_views", "project_views.id = task_positions.project_view_id AND project_views.project_id = tasks.project_id").
+		In("task_positions.task_id", ids).
+		Find(&positions)
+	if err != nil {
+		return err
+	}
+	for _, p := range positions {
+		if t := taskMap[p.TaskID]; t != nil {
+			t.Positions = append(t.Positions, p)
+		}
+	}
+	return nil
 }
 
 // recalculateTaskPositionsForRepair recalculates positions for all tasks in a view
@@ -680,19 +808,19 @@ func DeleteOrphanedTaskPositions(s *xorm.Session, dryRun bool) (count int64, err
 	return s.Where(whereClause).Delete(&TaskPosition{})
 }
 
-// ensureTaskPositionsForSavedFilterView creates position rows for all tasks matching a saved
-// filter which don't have one in its view yet. This must run before the fetch query: healing
+// ensureTaskPositionsForView creates position rows in view for all tasks of projects matching
+// the filter which don't have one there yet. This must run before the fetch query: healing
 // afterwards means the query sorts fresh matches last (NULL position) and they jump to the top
 // on the next fetch once the position row exists.
-func ensureTaskPositionsForSavedFilterView(s *xorm.Session, a web.Auth, projects []*Project, view *ProjectView, opts *taskSearchOptions) (err error) {
+func ensureTaskPositionsForView(s *xorm.Session, a web.Auth, projects []*Project, view *ProjectView, opts *taskSearchOptions) (err error) {
 	if len(projects) == 0 {
 		return nil
 	}
 
-	// Parse a fresh copy of the filters because convertFiltersToDBFilterCond mutates the
-	// field names in place — reusing opts.parsedFilters would double-prefix them for the
-	// subsequent fetch query.
-	filterCond, joinTaskBuckets, err := parseFilterCond(opts.filter, opts.filterTimezone, opts.filterIncludeNulls)
+	// Cloned: converting rewrites the field names in place, which would break the fetch query.
+	filters := cloneTaskFilters(opts.parsedFilters)
+	joinTaskBuckets := hasBucketIDInParsedFilter(filters)
+	filterCond, err := convertFiltersToDBFilterCond(filters, opts.filterIncludeNulls)
 	if err != nil {
 		return err
 	}
@@ -720,6 +848,16 @@ func ensureTaskPositionsForSavedFilterView(s *xorm.Session, a web.Auth, projects
 	if err != nil {
 		sql, vals := query.LastSQL()
 		return fmt.Errorf("could not fetch unpositioned tasks, error was '%w', sql: '%v', values: %v", err, sql, vals)
+	}
+
+	if len(tasks) == 0 {
+		return nil
+	}
+
+	// Taken only once there is something to write so plain reads don't serialize.
+	err = lockPositionsForViewUpdate(s, view.ID)
+	if err != nil {
+		return err
 	}
 
 	positions, err := calculateNewPositionsForTasks(s, a, tasks, view)
@@ -787,8 +925,11 @@ func RepairTaskPositions(s *xorm.Session, dryRun bool) (*RepairResult, error) {
 		return nil, err
 	}
 
+	slices.Sort(viewIDs)
+
 	// Process each view
-	for viewID, positions := range positionsByView {
+	for _, viewID := range viewIDs {
+		positions := positionsByView[viewID]
 		result.ViewsScanned++
 
 		// Find duplicate positions within this view's positions
@@ -809,6 +950,12 @@ func RepairTaskPositions(s *xorm.Session, dryRun bool) (*RepairResult, error) {
 
 		view, has := viewsByID[viewID]
 		if !has {
+			continue
+		}
+
+		err = lockPositionsForViewUpdate(s, viewID)
+		if err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("view %d: locking failed: %v", viewID, err))
 			continue
 		}
 

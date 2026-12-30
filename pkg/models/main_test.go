@@ -19,16 +19,53 @@ package models
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/i18n"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/user"
+
+	"github.com/stretchr/testify/require"
+	"xorm.io/xorm"
 )
+
+// captureLog routes the standard logger to a file until the test ends and returns a reader for it.
+func captureLog(t *testing.T, level string) func() string {
+	t.Helper()
+	dir := t.TempDir()
+	log.ConfigureStandardLogger(true, "file", dir, level, "text")
+	t.Cleanup(log.InitLogger)
+	return func() string {
+		logged, err := os.ReadFile(filepath.Join(dir, "standard.log"))
+		require.NoError(t, err)
+		return string(logged)
+	}
+}
+
+const behindTheBackTitle = "behind the back"
+
+// Writes through a second session; the caller must have committed, or the shared-cache lock blocks this.
+func updateTitleBehindTheBack(t *testing.T, id int64, bean any) {
+	s2 := db.NewSession()
+	defer s2.Close()
+
+	_, err := s2.ID(id).Cols("title").Update(bean)
+	require.NoError(t, err)
+	require.NoError(t, s2.Commit())
+}
+
+func insertTestProject(t testing.TB, s *xorm.Session, project *Project) {
+	t.Helper()
+	_, err := s.Insert(project)
+	require.NoError(t, err)
+	require.NoError(t, insertProjectAncestors(s, project.ID, project.parentID()))
+}
 
 func setupTime() {
 	var err error

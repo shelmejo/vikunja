@@ -7,16 +7,15 @@
 			class="tiptap__wrapper"
 			:class="{'tiptap__wrapper-is-editing': isEditing}"
 		>
-			<!-- Using v-show instead of v-if to avoid unmounting which causes race condition
-			 with tiptap's DOM manipulation. See: https://github.com/ueberdosis/tiptap/issues/7342 -->
+			<!-- Keep the controls mounted after first edit to avoid https://github.com/ueberdosis/tiptap/issues/7342. -->
 			<EditorToolbar
-				v-if="editor"
+				v-if="editor && hasStartedEditing"
 				v-show="isEditing"
 				:editor="editor"
 				@imageUploadClicked="triggerImageInput"
 			/>
 			<BubbleMenu
-				v-if="editor"
+				v-if="editor && hasStartedEditing"
 				v-show="isEditing"
 				:editor="editor"
 				:should-show="showTextBubbleMenu"
@@ -84,7 +83,7 @@
 				</div>
 			</BubbleMenu>
 			<BubbleMenu
-				v-if="editor"
+				v-if="editor && hasStartedEditing"
 				v-show="isEditing"
 				plugin-key="imageBubbleMenu"
 				:editor="editor"
@@ -102,6 +101,7 @@
 
 			<EditorContent
 				class="tiptap__editor"
+				data-user-content
 				:class="{'tiptap__editor-is-edit-enabled': isEditing}"
 				:editor="editor"
 				@dblclick="setEditIfApplicable"
@@ -151,7 +151,7 @@
 					{{ $t('misc.save') }}
 				</BaseButton>
 			</li>
-			<li v-if="!isEditing">
+			<li v-if="!isEditing && isEditEnabled">
 				<BaseButton
 					class="done-edit"
 					@click="() => setEdit()"
@@ -198,20 +198,21 @@ import {BubbleMenu} from '@tiptap/vue-3/menus'
 import Mention from '@tiptap/extension-mention'
 
 import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
-import {createEditorExtensions} from './editorExtensions'
+import {createEditorExtensions, parseEditorHTML} from './editorExtensions'
 import mentionSuggestionSetup from './mention/mentionSuggestion'
 import MentionUser from './mention/MentionUser.vue'
 import ImageLightbox from '@/components/misc/ImageLightbox.vue'
 
 import type {BottomAction, UploadCallback} from './types'
-import AttachmentService from '@/services/attachment'
 import BaseButton from '@/components/base/BaseButton.vue'
 import XButton from '@/components/input/Button.vue'
 
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
 import inputPrompt from '@/helpers/inputPrompt'
+import {getScrollParent} from '@/helpers/getScrollParent'
 import {setLinkInEditor} from '@/components/input/editor/setLinkInEditor'
 import {saveEditorDraft, loadEditorDraft, clearEditorDraft} from '@/helpers/editorDraftStorage'
+import {error} from '@/message'
 
 const props = withDefaults(defineProps<{
 	uploadCallback?: UploadCallback,
@@ -253,14 +254,16 @@ const defaultSetContentOptions: SetContentOptions = {
 	},
 }
 
-const loadedAttachments = ref<Record<string, string>>({})
-const attachmentService = new AttachmentService()
-
 type Mode = 'edit' | 'preview'
 
 const internalMode = ref<Mode>('preview')
 const isEditing = computed(() => internalMode.value === 'edit' && props.isEditEnabled)
+const hasStartedEditing = ref(false)
 const contentHasChanged = ref<boolean>(false)
+
+watch(isEditing, editing => {
+	if (editing) hasStartedEditing.value = true
+})
 
 // TipTap crashes when inserting an image into an empty editor.
 // To work around this, we're inserting an element first, then insert the image, then remove the element.
@@ -297,8 +300,6 @@ const extensions: Extensions = createEditorExtensions({
 	getEditor: () => editor.value,
 	uploadCallback: () => props.uploadCallback,
 	uploadAndInsertFiles,
-	loadedAttachments,
-	attachmentService,
 })
 
 // Add mention extension if enabled
@@ -334,6 +335,8 @@ if (props.enableMentions && props.projectId > 0) {
 if (props.enableDiscardShortcut) {
 	extensions.push(Extension.create({
 		name: 'escapeKey',
+		// Below the suggestion plugins, so Escape closes an open slash or emoji menu instead of discarding the edit.
+		priority: 1,
 
 		addKeyboardShortcuts() {
 			return {
@@ -362,6 +365,13 @@ const editor = useEditor({
 	},
 })
 
+// useEditor destroys the editor on unmount but leaves the ref populated, so `editor.value?.`
+// still hands out a dead instance to anything resuming after an await.
+function liveEditor() {
+	const instance = editor.value
+	return instance && !instance.isDestroyed ? instance : undefined
+}
+
 watchEffect(() => editor.value?.setEditable(isEditing.value, false))
 
 watch(
@@ -379,7 +389,12 @@ watch(
 )
 
 function bubbleNow() {
-	const editorVal = editor.value!.getHTML()
+	const instance = liveEditor()
+	if (!instance) {
+		return
+	}
+
+	const editorVal = instance.getHTML()
 	if (editorVal === modelValue.value ||
 		(editorVal === '<p></p>') && modelValue.value === '') {
 		return
@@ -411,10 +426,10 @@ function bubbleSave() {
 }
 
 function exitEditMode() {
-	editor.value?.commands.setContent(lastSavedState, {
+	editor.value?.chain().setMeta('preventAutolink', true).setContent(parseEditorHTML(editor.value, lastSavedState), {
 		...defaultSetContentOptions,
 		emitUpdate: false,
-	})
+	}).run()
 
 	// Clear draft from localStorage when discarding changes
 	if (props.storageKey) {
@@ -426,12 +441,24 @@ function exitEditMode() {
 	}
 }
 
-function setEditIfApplicable(event: MouseEvent) {
+async function setEditIfApplicable(event: MouseEvent) {
 	if (!props.isEditEnabled) return
 	if (isEditing.value) return
 	if (getLightboxImage(event.target) !== null) return
 
-	setEdit()
+	const view = editor.value?.view
+	const pos = view?.posAtCoords({left: event.clientX, top: event.clientY})?.pos
+	if (view === undefined || pos === undefined) {
+		setEdit()
+		return
+	}
+
+	// The toolbar appearing above pushes the content down; scroll it back so the clicked text stays under the pointer.
+	const topBefore = view.coordsAtPos(pos).top
+	internalMode.value = 'edit'
+	await nextTick()
+	getScrollParent(view.dom).scrollBy(0, view.coordsAtPos(pos).top - topBefore)
+	editor.value?.commands.focus(pos)
 }
 
 function setEdit(focus: boolean = true) {
@@ -456,25 +483,27 @@ function uploadAndInsertFiles(files: File[] | FileList) {
 		throw new Error('Can\'t add files here')
 	}
 
+	// The server reports failed uploads (quota, disk full) in the response body,
+	// so a rejection here is a message for the user, not a bug to report.
 	props.uploadCallback(files).then(async urls => {
 		urls?.forEach(url => {
-			if (editor.value?.isEmpty) {
-				editor.value
+			if (liveEditor()?.isEmpty) {
+				liveEditor()
 					?.chain()
 					.focus()
 					.insertContent(UPLOAD_PLACEHOLDER_ELEMENT)
 					.run()
 			}
-			editor.value
+			liveEditor()
 				?.chain()
 				.focus()
 				.setImage({src: url})
 				.run()
 		})
 
-		const html = editor.value?.getHTML().replace(UPLOAD_PLACEHOLDER_ELEMENT, '') ?? ''
+		const html = liveEditor()?.getHTML().replace(UPLOAD_PLACEHOLDER_ELEMENT, '') ?? ''
 
-		editor.value?.commands.setContent(html, {
+		liveEditor()?.commands.setContent(html, {
 			...defaultSetContentOptions,
 			emitUpdate: false,
 		})
@@ -487,7 +516,7 @@ function uploadAndInsertFiles(files: File[] | FileList) {
 		if (urls?.length === 1) {
 			await promptImageAlt(urls[0])
 		}
-	})
+	}).catch(e => error(e))
 }
 
 function triggerImageInput(event: Event) {
@@ -513,10 +542,11 @@ async function addImage(event: Event) {
 		return
 	}
 
+	if (!(event.target instanceof Element)) return
 	const url = await inputPrompt(event.target.getBoundingClientRect(), t('input.editor.urlPlaceholder'), '', editor.value)
 
 	if (url) {
-		editor.value?.chain().focus().setImage({src: url}).run()
+		liveEditor()?.chain().focus().setImage({src: url}).run()
 		bubbleNow()
 		await promptImageAlt(url)
 	}
@@ -548,7 +578,7 @@ async function promptAndApplyImageAlt(rect: DOMRect, previous: string) {
 		return
 	}
 
-	editor.value?.chain().focus().updateAttributes('image', {alt}).run()
+	liveEditor()?.chain().focus().updateAttributes('image', {alt}).run()
 	bubbleNow()
 }
 
@@ -560,12 +590,13 @@ async function setImageAlt(event: MouseEvent) {
 
 // Cancelling leaves the image without alt text.
 async function promptImageAlt(src: string) {
-	if (!editor.value) {
+	const instance = liveEditor()
+	if (!instance) {
 		return
 	}
 
 	let pos: number | null = null
-	editor.value.state.doc.descendants((node, p) => {
+	instance.state.doc.descendants((node, p) => {
 		if (node.type.name === 'image' && (node.attrs.src === src || node.attrs['data-src'] === src)) {
 			pos = p
 		}
@@ -574,16 +605,16 @@ async function promptImageAlt(src: string) {
 		return
 	}
 
-	editor.value.chain().setNodeSelection(pos).run()
+	instance.chain().setNodeSelection(pos).run()
 	await nextTick()
 
-	const dom = editor.value.view.nodeDOM(pos) as HTMLElement | null
+	const dom = liveEditor()?.view.nodeDOM(pos) as HTMLElement | null
 	const rect = dom?.getBoundingClientRect() ?? new DOMRect()
 	await promptAndApplyImageAlt(rect, '')
 
 	// Drop the node selection the prompt relied on so the next insert appends a new
 	// image instead of replacing this one.
-	editor.value?.chain().setTextSelection(pos + 1).run()
+	liveEditor()?.chain().setTextSelection(pos + 1).run()
 }
 
 onMounted(async () => {
@@ -604,10 +635,14 @@ onMounted(async () => {
 		if (draft && isEditorContentEmpty(modelValue.value)) {
 			// Only load draft if current content is empty
 			// Set content and force edit mode for immediate editing
-			editor.value?.commands.setContent(draft, {emitUpdate: false})
+			editor.value?.chain().setMeta('preventAutolink', true).setContent(parseEditorHTML(editor.value, draft), {
+				...defaultSetContentOptions,
+				emitUpdate: false,
+			}).run()
 			internalMode.value = 'edit'
-			// Update the model so parent sees the restored content
-			modelValue.value = draft
+			// The normalized HTML, not the raw draft: a mismatch would make the
+			// modelValue watcher reset the editor into preview mode.
+			modelValue.value = editor.value?.getHTML() ?? draft
 			return
 		}
 	}
@@ -623,10 +658,10 @@ onBeforeUnmount(() => {
 
 function setModeAndValue(value: string) {
 	internalMode.value = isEditorContentEmpty(value) ? 'edit' : 'preview'
-	editor.value?.commands.setContent(value, {
+	editor.value?.chain().setMeta('preventAutolink', true).setContent(parseEditorHTML(editor.value, value), {
 		...defaultSetContentOptions,
 		emitUpdate: false,
-	})
+	}).run()
 }
 
 // Replace the editor content with a reply draft (prefilled blockquote + empty
@@ -634,7 +669,7 @@ function setModeAndValue(value: string) {
 // Returns synchronously after the next tick to let DOM updates settle.
 async function setReplyContent(value: string) {
 	if (!editor.value) return
-	editor.value.commands.setContent(value, {
+	editor.value.commands.setContent(parseEditorHTML(editor.value, value), {
 		...defaultSetContentOptions,
 		emitUpdate: false,
 	})
@@ -650,7 +685,8 @@ defineExpose({setReplyContent})
 
 // See https://github.com/github/hotkey/discussions/85#discussioncomment-5214660
 function setFocusToEditor(event: KeyboardEvent) {
-	const target = event.target as HTMLElement
+	const target = event.target
+	if (!(target instanceof HTMLElement)) return
 	if (target.shadowRoot) {
 		return
 	}
@@ -658,9 +694,9 @@ function setFocusToEditor(event: KeyboardEvent) {
 	const shortcutString = eventToShortcutString(event)
 	if (!shortcutString) return
 	if (shortcutString !== props.editShortcut ||
-		event.target.tagName.toLowerCase() === 'input' ||
-		event.target.tagName.toLowerCase() === 'textarea' ||
-		event.target.contentEditable === 'true') {
+		target.tagName.toLowerCase() === 'input' ||
+		target.tagName.toLowerCase() === 'textarea' ||
+		target.contentEditable === 'true') {
 		return
 	}
 
@@ -729,15 +765,17 @@ function handleEscapeKey(event: KeyboardEvent) {
 	// Don't preventDefault - let ProseMirror's extension handle the actual exit
 }
 
-function clickTasklistCheckbox(event: MouseEvent) {
+function clickTasklistCheckbox(event: Event) {
 	event.stopImmediatePropagation()
 
-	const target = event.target as HTMLElement
+	const target = event.target
+	if (!(target instanceof HTMLElement)) return
 	if (target.localName !== 'p') {
 		return
 	}
 
-	event.target.parentNode.parentNode.firstChild.click()
+	const label = target.parentElement?.parentElement?.firstElementChild
+	if (label instanceof HTMLElement) label.click()
 }
 
 watch(
@@ -1038,7 +1076,7 @@ ul[data-type='taskList'] {
 	padding: 0;
 	margin-inline-start: 0;
 
-	li[data-checked='true'] {
+	li[data-checked='true'] > div > :not(ul, ol) {
 		color: var(--grey-500);
 		text-decoration: line-through;
 	}

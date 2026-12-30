@@ -19,8 +19,11 @@ package microsofttodo
 import (
 	"os"
 	"testing"
+	"time"
 
+	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/log"
+	"code.vikunja.io/api/pkg/utils"
 )
 
 // TestMain is the main test function used to bootstrap the test env
@@ -28,5 +31,10 @@ func TestMain(m *testing.M) {
 	// Initialize logger for tests
 	log.InitLogger()
 
+	config.InitDefaultConfig()
+	// Allow non-routable IPs in tests so httptest.NewServer (127.0.0.1) works
+	config.OutgoingRequestsAllowNonRoutableIPs.Set("true")
+
+	utils.RetryBaseDelay = time.Millisecond
 	os.Exit(m.Run())
 }

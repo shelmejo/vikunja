@@ -1,23 +1,28 @@
 <template>
 	<div
 		:data-task-id="task.id"
-		:data-project-id="task.projectId"
 	>
 		<div
 			ref="taskRoot"
-			:class="{'is-loading': taskService.loading}"
+			:class="{'is-loading': isLoading}"
 			class="task loader-container single-task"
 			tabindex="-1"
 			:data-is-overdue="isOverdue || undefined"
+			:data-selected="isSelected ? 'true' : undefined"
+			v-bind="selectionListeners"
 			@click="openTaskDetail"
 			@keyup.enter="openTaskDetail"
 		>
+			<span
+				v-if="isSelected"
+				class="is-sr-only"
+			>{{ $t('task.bulkEdit.rowSelected') }}</span>
 			<span
 				v-tooltip="!canMarkAsDone ? $t('task.readOnlyCheckbox') : ''"
 				class="is-inline-flex is-align-items-center"
 			>
 				<FancyCheckbox
-					v-model="task.done"
+					:model-value="task.done ?? false"
 					:disabled="isArchived || disabled || !canMarkAsDone"
 					:aria-label="$t('task.detail.markAsDone', {task: task.title})"
 					@update:modelValue="markAsDone"
@@ -26,7 +31,7 @@
 			</span>
 
 			<ColorBubble
-				v-if="!showProjectSeparately && projectColor !== '' && currentProject?.id !== task.projectId"
+				v-if="!showProjectSeparately && projectColor !== '' && currentProject?.id !== task.project_id"
 				:color="projectColor"
 				class="mie-1"
 			/>
@@ -39,22 +44,22 @@
 					<RouterLink
 						v-if="showProject && typeof project !== 'undefined'"
 						v-tooltip="$t('task.detail.belongsToProject', {project: project.title})"
-						:to="{ name: 'project.index', params: { projectId: task.projectId } }"
+						:to="{ name: 'project.index', params: { projectId: task.project_id } }"
 						class="task-project mie-1"
-						:class="{'mie-2': task.hexColor !== ''}"
+						:class="{'mie-2': task.hex_color !== ''}"
 						@click.stop
 					>
 						{{ project.title }}
 					</RouterLink>
 
 					<ColorBubble
-						v-if="task.hexColor !== ''"
-						:color="getHexColor(task.hexColor)"
+						v-if="task.hex_color !== ''"
+						:color="getHexColor(task.hex_color)"
 						class="mie-1"
 					/>
 	
 					<PriorityLabel
-						:priority="task.priority"
+						:priority="task.priority ?? 0"
 						:done="task.done"
 						class="pis-2 mie-1"
 					/>
@@ -71,63 +76,71 @@
 				</span>
 
 				<Labels
-					v-if="task.labels.length > 0"
+					v-if="(task.labels?.length ?? 0) > 0"
 					class="labels mis-2 mie-1"
-					:labels="task.labels"
+					:labels="task.labels ?? []"
 				/>
 
 				<AssigneeList
-					v-if="task.assignees.length > 0"
-					:assignees="task.assignees"
+					v-if="(task.assignees?.length ?? 0) > 0"
+					:assignees="task.assignees ?? []"
 					:avatar-size="25"
 					class="mis-1"
 					:inline="true"
 				/>
 
 				<Popup
-					v-if="+new Date(task.dueDate) > 0"
+					v-if="task.due_date && +new Date(task.due_date) > 0"
+					placement="bottom-start"
+					:anchor="dueDateTriggerEl"
+					sheet-on-mobile
+					:sheet-title="$t('task.deferDueDate.title')"
 				>
 					<template #trigger="{toggle, isOpen}">
 						<BaseButton
-							v-tooltip="formatDateLong(task.dueDate)"
+							ref="dueDateTrigger"
+							v-tooltip="formatDateLong(task.due_date)"
 							class="dueDate"
 							@click.prevent.stop="toggle()"
-						>	
+						>
+							<OverdueIndicator
+								v-if="isOverdue"
+								class="mie-1"
+							/>
 							<time
-								:datetime="formatISO(task.dueDate)"
+								:datetime="formatISO(task.due_date)"
 								class="is-italic"
 								:aria-expanded="isOpen ? 'true' : 'false'"
 							>
-								– {{ $t('task.detail.due', {at: dueDateFormatted}) }}
+								{{ $t('task.detail.due', {at: dueDateFormatted}) }}
 							</time>
 						</BaseButton>
 					</template>
 					<template #content="{isOpen}">
 						<DeferTask
 							v-if="isOpen"
-							v-model="task"
-							@update:modelValue="deferTaskUpdate"
+							:model-value="task"
 						/>
 					</template>
 				</Popup>
 
 				<span>
 					<span
-						v-if="task.attachments.length > 0"
+						v-if="(task.attachments?.length ?? 0) > 0"
 						class="project-task-icon"
 						role="img"
-						:aria-label="$t('task.attributes.attachment', task.attachments.length)"
+						:aria-label="$t('task.attributes.attachment', (task.attachments?.length ?? 0))"
 					>
 						<Icon icon="paperclip" />
 					</span>
 					<span
-						v-if="!isEditorContentEmpty(task.description)"
+						v-if="!isEditorContentEmpty((task.description ?? ''))"
 						class="project-task-icon is-mirrored-rtl"
 					>
 						<Icon icon="align-left" />
 					</span>
 					<span
-						v-if="isRepeating"
+						v-if="isRecurringTask(task)"
 						class="project-task-icon"
 					>
 						<Icon icon="history" />
@@ -142,21 +155,21 @@
 			</div>
 
 			<ProgressBar
-				v-if="task.percentDone > 0"
-				:value="task.percentDone * 100"
+				v-if="(task.percent_done ?? 0) > 0"
+				:value="(task.percent_done ?? 0) * 100"
 				is-small
 			/>
 
 			<ColorBubble
-				v-if="showProjectSeparately && projectColor !== '' && currentProject?.id !== task.projectId"
+				v-if="showProjectSeparately && projectColor !== '' && currentProject?.id !== task.project_id"
 				:color="projectColor"
 				class="mie-1"
 			/>
 
 			<RouterLink
-				v-if="showProjectSeparately"
+				v-if="showProjectSeparately && project"
 				v-tooltip="$t('task.detail.belongsToProject', {project: project.title})"
-				:to="{ name: 'project.index', params: { projectId: task.projectId } }"
+				:to="{ name: 'project.index', params: { projectId: task.project_id } }"
 				class="task-project"
 				@click.stop
 			>
@@ -164,13 +177,15 @@
 			</RouterLink>
 
 			<BaseButton
-				:class="{'is-favorite': task.isFavorite}"
+				:class="{'is-favorite': task.is_favorite}"
 				class="favorite"
 				@click.stop="toggleFavorite"
 			>
-				<span class="is-sr-only">{{ task.isFavorite ? $t('task.detail.actions.unfavorite') : $t('task.detail.actions.favorite') }}</span>
+				<span class="is-sr-only">{{
+					task.is_favorite ? $t('task.detail.actions.unfavorite') : $t('task.detail.actions.favorite')
+				}}</span>
 				<Icon
-					v-if="task.isFavorite"
+					v-if="task.is_favorite"
 					icon="star"
 				/>
 				<Icon
@@ -180,34 +195,30 @@
 			</BaseButton>
 			<slot />
 		</div>
-		<template v-if="typeof task.relatedTasks?.subtask !== 'undefined'">
-			<template v-for="subtask in task.relatedTasks.subtask">
-				<template v-if="getTaskById(subtask.id)">
-					<single-task-in-project
-						:key="subtask.id"
-						:the-task="getTaskById(subtask.id)"
-						:disabled="disabled"
-						:can-mark-as-done="canMarkAsDone"
-						:all-tasks="allTasks"
-						class="subtask-nested"
-					/>
-				</template>
-			</template>
-		</template>
+		<single-task-in-project
+			v-for="subtask in subtasks"
+			:key="subtask.task.id"
+			:the-task="subtask.task"
+			:subtasks="subtask.subtasks"
+			:disabled="disabled"
+			:can-mark-as-done="canMarkAsDone"
+			:selection="selection"
+			class="subtask-nested"
+		/>
 	</div>
 </template>
 
 <script setup lang="ts">
-import {ref, watch, shallowReactive, onMounted, computed} from 'vue'
-import {useI18n} from 'vue-i18n'
+import {ref, watch, onMounted, computed} from 'vue'
 
-import TaskModel, {getHexColor} from '@/models/task'
-import type {ITask} from '@/modelTypes/ITask'
+import {getHexColor, isRecurringTask} from '@/helpers/task'
+import type {Task as ITask} from '@/client/generated'
 
 import PriorityLabel from '@/components/tasks/partials/PriorityLabel.vue'
 import Labels from '@/components/tasks/partials/Labels.vue'
 import TaskGlanceTooltip from '@/components/tasks/partials/TaskGlanceTooltip.vue'
 import DeferTask from '@/components/tasks/partials/DeferTask.vue'
+import OverdueIndicator from '@/components/tasks/partials/OverdueIndicator.vue'
 import ChecklistSummary from '@/components/tasks/partials/ChecklistSummary.vue'
 import CommentCount from '@/components/tasks/partials/CommentCount.vue'
 
@@ -217,20 +228,21 @@ import FancyCheckbox from '@/components/input/FancyCheckbox.vue'
 import ColorBubble from '@/components/misc/ColorBubble.vue'
 import Popup from '@/components/misc/Popup.vue'
 
-import TaskService from '@/services/task'
 
 import {formatDisplayDate, formatISO, formatDateLong} from '@/helpers/time/formatDate'
-import {success} from '@/message'
 
-import {useProjectStore} from '@/stores/projects'
-import {useBaseStore} from '@/stores/base'
-import {useTaskStore} from '@/stores/tasks'
+import {useProjects} from '@/composables/useProjects'
+import {useCurrentProject} from '@/composables/useCurrentProject'
+import {useFavoriteTaskMutation, useUpdateTaskMutation} from '@/client/queries/taskMutations'
 import AssigneeList from '@/components/tasks/partials/AssigneeList.vue'
 import {useIntervalFn} from '@vueuse/core'
-import {playPopSound} from '@/helpers/playPop'
+import {notifyTaskCompletion} from '@/components/tasks/notifyTaskCompletion'
+import {useTaskCompletion} from '@/composables/useTaskCompletion'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
-import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import {useGlobalNow} from '@/composables/useGlobalNow'
+import {useDelayedLoading} from '@/composables/useDelayedLoading'
+import type {ListViewTaskNode} from '@/helpers/listViewTaskTree'
+import type {TaskSelection} from '@/composables/useTaskSelection'
 
 const props = withDefaults(defineProps<{
 	theTask: ITask,
@@ -238,60 +250,36 @@ const props = withDefaults(defineProps<{
 	showProject?: boolean,
 	disabled?: boolean,
 	canMarkAsDone?: boolean,
-	allTasks?: ITask[],
+	subtasks?: ListViewTaskNode[],
+	selection?: Pick<TaskSelection, 'isSelected' | 'rowListeners'>,
 }>(), {
 	isArchived: false,
 	showProject: false,
 	disabled: false,
 	canMarkAsDone: true,
-	allTasks: () => [],
+	subtasks: () => [],
+	selection: undefined,
 })
 
 const emit = defineEmits<{
 	'taskUpdated': [task: ITask],
 }>()
 
-function getTaskById(taskId: number): ITask | undefined {
-	if (typeof props.allTasks === 'undefined' || props.allTasks.length === 0) {
-		return null
-	}
+const task = computed(() => props.theTask)
 
-	return props.allTasks.find(t => t.id === taskId)
-}
+const projectList = useProjects()
+const {setDone, isPending} = useTaskCompletion(useUpdateTaskMutation(true))
+const favoriteTask = useFavoriteTaskMutation()
+const isLoading = useDelayedLoading(() => isPending.value || favoriteTask.isPending.value)
 
-const {t} = useI18n({useScope: 'global'})
+const project = computed(() => projectList.projects[task.value.project_id ?? 0])
+const projectColor = computed(() => project.value?.hex_color ?? '')
 
-const taskService = shallowReactive(new TaskService())
-const task = ref<ITask>(new TaskModel())
+const showProjectSeparately = computed(() => !props.showProject
+	&& currentProject.value?.id !== task.value.project_id
+	&& project.value)
 
-const isRepeating = computed(() => task.value.repeatAfter.amount > 0 || (task.value.repeatAfter.amount === 0 && task.value.repeatMode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH))
-
-watch(
-	() => props.theTask,
-	newVal => {
-		task.value = newVal
-	},
-	{
-		immediate: true,
-		deep: true,
-	},
-)
-
-const baseStore = useBaseStore()
-const projectStore = useProjectStore()
-const taskStore = useTaskStore()
-
-const project = computed(() => projectStore.projects[task.value.projectId])
-const projectColor = computed(() => project.value ? project.value?.hexColor : '')
-
-const showProjectSeparately = computed(() => !props.showProject && currentProject.value?.id !== task.value.projectId && project.value)
-
-const currentProject = computed(() => {
-	return typeof baseStore.currentProject === 'undefined' ? {
-		id: 0,
-		title: '',
-	} : baseStore.currentProject
-})
+const {currentProject} = useCurrentProject()
 
 const taskDetailRoute = computed(() => ({
 	name: 'task.detail',
@@ -301,11 +289,11 @@ const taskDetailRoute = computed(() => ({
 }))
 
 function updateDueDate() {
-	if (!task.value.dueDate) {
+	if (!task.value.due_date) {
 		return
 	}
 
-	dueDateFormatted.value = formatDisplayDate(task.value.dueDate)
+	dueDateFormatted.value = formatDisplayDate(task.value.due_date)
 }
 
 const dueDateFormatted = ref('')
@@ -314,81 +302,45 @@ useIntervalFn(updateDueDate, 60_000, {
 })
 onMounted(updateDueDate)
 
-watch(() => task.value.dueDate, updateDueDate)
+watch(() => task.value.due_date, updateDueDate)
 
 const {now} = useGlobalNow()
 const isOverdue = computed(() => (
 	!task.value.done &&
-	task.value.dueDate !== null &&
-	task.value.dueDate.getTime() > 0 &&
-	task.value.dueDate.getTime() <= now.value.getTime()
+	task.value.due_date !== null &&
+	new Date(task.value.due_date ?? 0).getTime() > 0 &&
+	new Date(task.value.due_date ?? 0).getTime() <= now.value.getTime()
 ))
 
-let oldTask
-
-async function markAsDone(checked: boolean, wasReverted: boolean = false) {
-	oldTask = {...task.value}
-
-	// Fire the request immediately and with the intended done value snapshotted, so a re-render or
-	// teardown during the animation delay can neither drop the save nor make it send a stale state.
-	const updatePromise = taskStore.update({
-		...task.value,
-		done: checked,
-	})
-
-	const finish = async () => {
-		const newTask = await updatePromise
-		task.value = newTask
-
-		updateDueDate()
-
-		if (wasReverted) {
-			return
-		}
-
-		if (checked) {
-			playPopSound()
-		}
-		emit('taskUpdated', newTask)
-
-		let message = t('task.doneSuccess')
-		if (!task.value.done && !isRepeating.value) {
-			message = t('task.undoneSuccess')
-		}
-
-		success({message}, [{
-			title: t('task.undo'),
-			callback: () => undoDone(checked),
-		}])
-	}
-
-	if (checked) {
-		setTimeout(finish, 300) // Delay only the follow-up to show the animation when marking a task as done
-	} else {
-		await finish() // Don't delay it when un-marking it as it doesn't have an animation the other way around
-	}
-}
-
-function undoDone(checked: boolean) {
-	if (isRepeating.value) {
-		task.value = {...oldTask}
-	}
-	task.value.done = !task.value.done
-	markAsDone(!checked, true)
+async function markAsDone(done: boolean) {
+	// Start the save immediately and let the checkbox animation finish before refreshing the list.
+	const [result] = await Promise.all([
+		setDone(task.value, done),
+		done && new Promise(resolve => setTimeout(resolve, 300)),
+	])
+	if (result) notifyTaskCompletion(result, updated => emit('taskUpdated', updated))
 }
 
 async function toggleFavorite() {
-	task.value = await taskStore.toggleFavorite(task.value)
-	emit('taskUpdated', task.value)
+	const updated = await favoriteTask.mutateAsync({...task.value, id: task.value.id!})
+	emit('taskUpdated', updated)
 }
 
 const taskRoot = ref<HTMLElement | null>(null)
-const taskLinkRef = ref<HTMLElement | null>(null)
+const dueDateTrigger = ref<InstanceType<typeof BaseButton> | null>(null)
+const dueDateTriggerEl = computed<HTMLElement | null>(() => dueDateTrigger.value?.$el ?? null)
+const taskLinkRef = ref<InstanceType<typeof BaseButton> | null>(null)
 
 function hasTextSelected() {
-	const isTextSelected = window.getSelection().toString()
+	const isTextSelected = window.getSelection()?.toString()
 	return !(typeof isTextSelected === 'undefined' || isTextSelected === '' || isTextSelected === '\n')
 }
+
+const isSelected = computed(() => task.value.id !== undefined && (props.selection?.isSelected(task.value.id) ?? false))
+
+const selectionListeners = computed(() => task.value.id !== undefined
+	? props.selection?.rowListeners(task.value.id)
+	: undefined)
 
 function openTaskDetail(event: MouseEvent | KeyboardEvent) {
 	if (event.target instanceof HTMLElement) {
@@ -420,6 +372,17 @@ defineExpose({
 
 	&:hover {
 		background-color: var(--grey-100);
+	}
+
+	// Square corners and an edge painted over the border box, so adjacent selected rows join up.
+	&[data-selected="true"] {
+		border-radius: 0;
+		background: linear-gradient(var(--primary), var(--primary)) no-repeat border-box left / 3px 100%,
+			hsla(var(--primary-hsl), .15);
+
+		[dir="rtl"] & {
+			background-position: right;
+		}
 	}
 
 	&:has(*:focus-visible), &:focus {
@@ -618,8 +581,7 @@ defineExpose({
 	background-color: var(--white);
 	box-shadow: var(--shadow-lg);
 	color: var(--text);
-	inset-block-start: unset;
-	
+
 	&.is-open {
 		padding: 1rem;
 		border: 1px solid var(--grey-200);

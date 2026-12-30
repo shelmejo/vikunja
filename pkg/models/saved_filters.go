@@ -97,7 +97,7 @@ func getSavedFiltersForUser(s *xorm.Session, auth web.Auth, search string) (filt
 
 	query := s.Where("owner_id = ?", auth.GetID())
 	if search != "" {
-		query = query.And("title LIKE ?", "%"+search+"%")
+		query = query.And(db.ILIKE("title", search))
 	}
 	err = query.Find(&filters)
 	return
@@ -239,6 +239,11 @@ func (sf *SavedFilter) Update(s *xorm.Session, _ web.Auth) error {
 		return err
 	}
 
+	err = lockViewsForPositionUpdate(s, kanbanFilterViews)
+	if err != nil {
+		return err
+	}
+
 	for _, view := range kanbanFilterViews {
 		taskIDs, err := filteredTasksWithoutBucketInView(s, view.ID, sf)
 		if err != nil {
@@ -280,9 +285,11 @@ func (sf *SavedFilter) Update(s *xorm.Session, _ web.Auth) error {
 // @Failure 500 {object} models.Message "Internal error"
 // @Router /filters/{id} [delete]
 func (sf *SavedFilter) Delete(s *xorm.Session, _ web.Auth) error {
+	// The permission check loads the whole filter into sf; xorm would turn every
+	// loaded field into a condition, and a re-serialized filters JSON never matches.
 	_, err := s.
 		Where("id = ?", sf.ID).
-		Delete(sf)
+		Delete(&SavedFilter{})
 	return err
 }
 
@@ -358,7 +365,7 @@ type viewTask struct {
 // Existing bucket and position rows are preloaded so the per-task loop issues no
 // existence queries; default bucket ids are memoized on first use.
 type filterViewState struct {
-	hasBucket        map[viewTask]bool
+	bucketIDs        map[viewTask]int64
 	hasPosition      map[viewTask]bool
 	defaultBucketIDs map[int64]int64
 }
@@ -379,7 +386,7 @@ func (state *filterViewState) defaultBucketID(s *xorm.Session, view *ProjectView
 
 func preloadFilterViewState(s *xorm.Session, viewsByTask map[int64][]filterView) (state *filterViewState, err error) {
 	state = &filterViewState{
-		hasBucket:        map[viewTask]bool{},
+		bucketIDs:        map[viewTask]int64{},
 		hasPosition:      map[viewTask]bool{},
 		defaultBucketIDs: map[int64]int64{},
 	}
@@ -414,7 +421,7 @@ func preloadFilterViewState(s *xorm.Session, viewsByTask map[int64][]filterView)
 		return nil, err
 	}
 	for _, tb := range taskBuckets {
-		state.hasBucket[viewTask{viewID: tb.ProjectViewID, taskID: tb.TaskID}] = true
+		state.bucketIDs[viewTask{viewID: tb.ProjectViewID, taskID: tb.TaskID}] = tb.BucketID
 	}
 
 	taskPositions := []*TaskPosition{}
@@ -430,12 +437,19 @@ func preloadFilterViewState(s *xorm.Session, viewsByTask map[int64][]filterView)
 }
 
 func addTaskToFilterView(s *xorm.Session, filter *SavedFilter, view *ProjectView, task *Task, state *filterViewState) (taskBucket *TaskBucket, taskPosition *TaskPosition, err error) {
-	if !state.hasBucket[viewTask{viewID: view.ID, taskID: task.ID}] {
-		bucketID, err := state.defaultBucketID(s, view)
+	currentBucketID, hasBucket := state.bucketIDs[viewTask{viewID: view.ID, taskID: task.ID}]
+	var bucketID int64
+	switch {
+	case task.Done && view.DoneBucketID != 0:
+		bucketID = view.DoneBucketID
+	case !hasBucket || (view.DoneBucketID != 0 && currentBucketID == view.DoneBucketID):
+		bucketID, err = state.defaultBucketID(s, view)
 		if err != nil {
 			return nil, nil, err
 		}
+	}
 
+	if bucketID != 0 && bucketID != currentBucketID {
 		taskBucket = &TaskBucket{
 			BucketID:      bucketID,
 			TaskID:        task.ID,
@@ -544,7 +558,7 @@ func matchTasksToViewsOfFilter(s *xorm.Session, tasks []*Task, filter *SavedFilt
 
 	cond, joinTaskBuckets, err := parseFilterCond(filter.Filters.Filter, timezone, filter.Filters.FilterIncludeNulls)
 	if err != nil {
-		if !isErrInvalidFilter(err) {
+		if !IsErrInvalidFilter(err) {
 			return nil, err
 		}
 		log.Warningf("Skipping filter %d, it cannot be parsed: %v", filter.ID, err)
@@ -601,7 +615,7 @@ func addTaskToFilterViews(s *xorm.Session, task *Task, views []filterView, state
 		}
 
 		if taskBucket != nil {
-			if err := insertTaskBuckets(s, taskBucket.ProjectViewID, taskBucket.BucketID, []int64{task.ID}); err != nil {
+			if err := taskBucket.upsert(s); err != nil {
 				return err
 			}
 		}
@@ -661,6 +675,7 @@ func RegisterAddTaskToFilterViewCron() {
 		log.Debugf("%sFound %d kanban filter views with dates", logPrefix, len(kanbanFilterViews))
 
 		filterTasksCache := make(map[int64][]*Task)
+		filterTaskIDsCache := make(map[int64]map[int64]struct{})
 		newTaskBuckets := []*TaskBucket{}
 		newTaskPositions := []*TaskPosition{}
 
@@ -668,6 +683,8 @@ func RegisterAddTaskToFilterViewCron() {
 			view    *ProjectView
 			ownerID int64
 		}{}
+		staleTaskIDsByView := map[int64][]int64{}
+		staleViews := []*ProjectView{}
 		for _, view := range kanbanFilterViews {
 			filterID := GetSavedFilterIDFromProjectID(view.ProjectID)
 			filter := filters[filterID]
@@ -684,6 +701,8 @@ func RegisterAddTaskToFilterViewCron() {
 					continue
 				}
 				tasks = resultTasks.([]*Task)
+				filterTasksCache[filterID] = tasks
+				filterTaskIDsCache[filterID] = taskIDSet(tasks)
 			}
 
 			// Get saved tasks in task_buckets and task_positions
@@ -737,7 +756,26 @@ func RegisterAddTaskToFilterViewCron() {
 			}
 
 			// Remove tasks that should not be there
-			deleteStaleFilterTasks(s, logPrefix, savedTaskBucketMap, tasks, view.ID)
+			if staleIDs := staleFilterTaskIDs(savedTaskBucketMap, filterTaskIDsCache[filterID]); len(staleIDs) > 0 {
+				staleTaskIDsByView[view.ID] = staleIDs
+				staleViews = append(staleViews, view)
+			}
+		}
+
+		// The loop above reads for seconds; only lock the views actually written, right before writing them.
+		viewsToLock := staleViews
+		for _, data := range viewsToRecalc {
+			viewsToLock = append(viewsToLock, data.view)
+		}
+		if len(viewsToLock) > 0 {
+			if err := lockViewsForPositionUpdate(s, viewsToLock); err != nil {
+				log.Errorf("%sError locking kanban filter views: %s", logPrefix, err)
+				return
+			}
+		}
+
+		for viewID, staleIDs := range staleTaskIDsByView {
+			deleteStaleFilterTasks(s, logPrefix, viewID, staleIDs)
 		}
 
 		upsertRelatedTaskProperties(s, logPrefix, newTaskBuckets, newTaskPositions)
@@ -773,32 +811,38 @@ func upsertRelatedTaskProperties(s *xorm.Session, logPrefix string, newTaskBucke
 	}
 }
 
-func deleteStaleFilterTasks(s *xorm.Session, logPrefix string, savedTaskBucketMap map[int64]*TaskBucket, tasks []*Task, viewID int64) {
-	var taskIDsToDelete []int64
+func taskIDSet(tasks []*Task) map[int64]struct{} {
+	ids := make(map[int64]struct{}, len(tasks))
+	for _, task := range tasks {
+		ids[task.ID] = struct{}{}
+	}
+	return ids
+}
+
+func staleFilterTaskIDs(savedTaskBucketMap map[int64]*TaskBucket, matchingTaskIDs map[int64]struct{}) (taskIDs []int64) {
 	for taskID := range savedTaskBucketMap {
-		found := false
-		for _, task := range tasks {
-			if task.ID == taskID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			taskIDsToDelete = append(taskIDsToDelete, taskID)
+		if _, matches := matchingTaskIDs[taskID]; !matches {
+			taskIDs = append(taskIDs, taskID)
 		}
 	}
-	if len(taskIDsToDelete) > 0 {
-		_, err := s.Where(builder.Eq{"project_view_id": viewID}).
-			And(builder.In("task_id", taskIDsToDelete)).
-			Delete(&TaskBucket{})
-		if err != nil {
-			log.Errorf("%sError deleting task buckets: %s", logPrefix, err)
-		}
-		_, err = s.Where(builder.Eq{"project_view_id": viewID}).
-			And(builder.In("task_id", taskIDsToDelete)).
-			Delete(&TaskPosition{})
-		if err != nil {
-			log.Errorf("%sError deleting task positions: %s", logPrefix, err)
-		}
+	return taskIDs
+}
+
+func deleteStaleFilterTasks(s *xorm.Session, logPrefix string, viewID int64, taskIDs []int64) {
+	if len(taskIDs) == 0 {
+		return
+	}
+
+	_, err := s.Where(builder.Eq{"project_view_id": viewID}).
+		And(builder.In("task_id", taskIDs)).
+		Delete(&TaskBucket{})
+	if err != nil {
+		log.Errorf("%sError deleting task buckets: %s", logPrefix, err)
+	}
+	_, err = s.Where(builder.Eq{"project_view_id": viewID}).
+		And(builder.In("task_id", taskIDs)).
+		Delete(&TaskPosition{})
+	if err != nil {
+		log.Errorf("%sError deleting task positions: %s", logPrefix, err)
 	}
 }

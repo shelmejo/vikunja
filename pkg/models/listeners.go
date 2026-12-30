@@ -19,6 +19,7 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,8 +30,10 @@ import (
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/notifications"
 	"code.vikunja.io/api/pkg/user"
+	"code.vikunja.io/api/pkg/utils"
 
 	"github.com/ThreeDotsLabs/watermill/message"
+	"xorm.io/builder"
 	"xorm.io/xorm"
 )
 
@@ -42,27 +45,22 @@ func RegisterListeners() {
 	events.RegisterListener((&TaskDeletedEvent{}).Name(), &SendTaskDeletedNotification{})
 	events.RegisterListener((&ProjectCreatedEvent{}).Name(), &SendProjectCreatedNotification{})
 	events.RegisterListener((&TeamMemberAddedEvent{}).Name(), &SendTeamMemberAddedNotification{})
-	events.RegisterListener((&TeamMemberRemovedEvent{}).Name(), &CleanupTaskAssignmentsAfterTeamRemoval{})
 	events.RegisterListener((&TaskCommentUpdatedEvent{}).Name(), &HandleTaskCommentEditMentions{})
 	events.RegisterListener((&TaskCreatedEvent{}).Name(), &HandleTaskCreateMentions{})
 	events.RegisterListener((&TaskUpdatedEvent{}).Name(), &HandleTaskUpdatedMentions{})
 	events.RegisterListener((&UserDataExportRequestedEvent{}).Name(), &HandleUserDataExport{})
-	events.RegisterListener((&TaskCommentCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskCommentUpdatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskCommentDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAssigneeCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAssigneeDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAttachmentCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAttachmentDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskRelationCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskRelationDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
 	events.RegisterListener((&TasksBatchCreatedEvent{}).Name(), &UpdateTasksBatchInSavedFilterViews{})
 	events.RegisterListener((&TaskUpdatedEvent{}).Name(), &UpdateTaskInSavedFilterViews{})
+	// Same payload shape as TaskUpdatedEvent
+	events.RegisterListener((&TaskRestoredEvent{}).Name(), &UpdateTaskInSavedFilterViews{})
 	events.RegisterListener((&TaskCommentCreatedEvent{}).Name(), &MarkTaskUnreadOnComment{})
+	events.RegisterListener((&user.AccountLockedEvent{}).Name(), &RevokeSessionsOnAccountLock{})
 	if config.WebhooksEnabled.GetBool() {
 		RegisterEventForWebhook(&TaskCreatedEvent{})
 		RegisterEventForWebhook(&TaskUpdatedEvent{})
 		RegisterEventForWebhook(&TaskDeletedEvent{})
+		RegisterEventForWebhook(&TaskRestoredEvent{})
+		RegisterEventForWebhook(&TaskPurgedEvent{})
 		RegisterEventForWebhook(&TaskAssigneeCreatedEvent{})
 		RegisterEventForWebhook(&TaskAssigneeDeletedEvent{})
 		RegisterEventForWebhook(&TaskCommentCreatedEvent{})
@@ -70,10 +68,15 @@ func RegisterListeners() {
 		RegisterEventForWebhook(&TaskCommentDeletedEvent{})
 		RegisterEventForWebhook(&TaskAttachmentCreatedEvent{})
 		RegisterEventForWebhook(&TaskAttachmentDeletedEvent{})
+		RegisterEventForWebhook(&TaskReferenceCreatedEvent{})
+		RegisterEventForWebhook(&TaskReferenceUpdatedEvent{})
+		RegisterEventForWebhook(&TaskReferenceDeletedEvent{})
 		RegisterEventForWebhook(&TaskRelationCreatedEvent{})
 		RegisterEventForWebhook(&TaskRelationDeletedEvent{})
 		RegisterEventForWebhook(&ProjectUpdatedEvent{})
 		RegisterEventForWebhook(&ProjectDeletedEvent{})
+		RegisterEventForWebhook(&ProjectRestoredEvent{})
+		RegisterEventForWebhook(&ProjectPurgedEvent{})
 		RegisterEventForWebhook(&ProjectSharedWithUserEvent{})
 		RegisterEventForWebhook(&ProjectSharedWithTeamEvent{})
 		RegisterUserDirectedEventForWebhook(&TaskReminderFiredEvent{})
@@ -184,6 +187,21 @@ func registerEventsForAuditLogging() {
 			Target: audit.TaskTarget(e.Task.ID),
 		}
 	})
+	audit.RegisterEventForAudit(func(e *TaskRestoredEvent) *audit.Entry {
+		return &audit.Entry{
+			Action: audit.ActionTaskRestored,
+			Actor:  auditActorFromUser(e.Doer),
+			Target: audit.TaskTarget(e.Task.ID),
+		}
+	})
+	audit.RegisterEventForAudit(func(e *TaskPurgedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action:   audit.ActionTaskPurged,
+			Actor:    auditActorFromUser(e.Doer),
+			Target:   audit.TaskTarget(e.Task.ID),
+			Metadata: map[string]any{"project_id": e.Task.ProjectID},
+		}
+	})
 	audit.RegisterEventForAudit(func(e *TaskAssigneeCreatedEvent) *audit.Entry {
 		return &audit.Entry{
 			Action:   audit.ActionTaskAssigneeAdded,
@@ -240,6 +258,30 @@ func registerEventsForAuditLogging() {
 			Metadata: map[string]any{"attachment_id": e.Attachment.ID},
 		}
 	})
+	audit.RegisterEventForAudit(func(e *TaskReferenceCreatedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action:   audit.ActionTaskReferenceCreated,
+			Actor:    auditActorFromUser(e.Doer),
+			Target:   audit.TaskTarget(e.Task.ID),
+			Metadata: map[string]any{"reference_id": e.Reference.ID},
+		}
+	})
+	audit.RegisterEventForAudit(func(e *TaskReferenceUpdatedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action:   audit.ActionTaskReferenceUpdated,
+			Actor:    auditActorFromUser(e.Doer),
+			Target:   audit.TaskTarget(e.Task.ID),
+			Metadata: map[string]any{"reference_id": e.Reference.ID},
+		}
+	})
+	audit.RegisterEventForAudit(func(e *TaskReferenceDeletedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action:   audit.ActionTaskReferenceDeleted,
+			Actor:    auditActorFromUser(e.Doer),
+			Target:   audit.TaskTarget(e.Task.ID),
+			Metadata: map[string]any{"reference_id": e.Reference.ID},
+		}
+	})
 	audit.RegisterEventForAudit(func(e *TaskRelationCreatedEvent) *audit.Entry {
 		return &audit.Entry{
 			Action: audit.ActionTaskRelationCreated,
@@ -281,6 +323,20 @@ func registerEventsForAuditLogging() {
 	audit.RegisterEventForAudit(func(e *ProjectDeletedEvent) *audit.Entry {
 		return &audit.Entry{
 			Action: audit.ActionProjectDeleted,
+			Actor:  auditActorFromUser(e.Doer),
+			Target: audit.ProjectTarget(e.Project.ID),
+		}
+	})
+	audit.RegisterEventForAudit(func(e *ProjectRestoredEvent) *audit.Entry {
+		return &audit.Entry{
+			Action: audit.ActionProjectRestored,
+			Actor:  auditActorFromUser(e.Doer),
+			Target: audit.ProjectTarget(e.Project.ID),
+		}
+	})
+	audit.RegisterEventForAudit(func(e *ProjectPurgedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action: audit.ActionProjectPurged,
 			Actor:  auditActorFromUser(e.Doer),
 			Target: audit.ProjectTarget(e.Project.ID),
 		}
@@ -335,6 +391,13 @@ func registerEventsForAuditLogging() {
 	})
 
 	// Admin actions
+	audit.RegisterEventForAudit(func(e *AdminInviteLinkCreatedEvent) *audit.Entry {
+		return &audit.Entry{Action: audit.ActionAdminInviteLinkCreated, Actor: auditActorFromUser(e.Doer), Target: audit.Target{Type: "user_invite_link", ID: e.Link.ID}}
+	})
+	audit.RegisterEventForAudit(func(e *AdminInviteLinkDeletedEvent) *audit.Entry {
+		return &audit.Entry{Action: audit.ActionAdminInviteLinkDeleted, Actor: auditActorFromUser(e.Doer), Target: audit.Target{Type: "user_invite_link", ID: e.Link.ID}}
+	})
+
 	audit.RegisterEventForAudit(func(e *AdminUserCreatedEvent) *audit.Entry {
 		return &audit.Entry{
 			Action: audit.ActionAdminUserCreated,
@@ -367,11 +430,30 @@ func registerEventsForAuditLogging() {
 			},
 		}
 	})
+	audit.RegisterEventForAudit(func(e *BotStatusChangedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action: audit.ActionBotStatusChanged,
+			Actor:  auditActorFromUser(e.Doer),
+			Target: audit.UserTarget(e.Bot.ID),
+			Metadata: map[string]any{
+				"old_status": e.OldStatus,
+				"new_status": e.NewStatus,
+			},
+		}
+	})
 	audit.RegisterEventForAudit(func(e *AdminUserPasswordSetEvent) *audit.Entry {
 		return &audit.Entry{
 			Action: audit.ActionAdminUserPasswordSet,
 			Actor:  auditActorFromUser(e.Doer),
 			Target: audit.UserTarget(e.User.ID),
+		}
+	})
+	audit.RegisterEventForAudit(func(e *AdminUserSettingsUpdatedEvent) *audit.Entry {
+		return &audit.Entry{
+			Action:   audit.ActionAdminUserSettingsUpdated,
+			Actor:    auditActorFromUser(e.Doer),
+			Target:   audit.UserTarget(e.User.ID),
+			Metadata: map[string]any{"changed_fields": e.ChangedFields},
 		}
 	})
 	audit.RegisterEventForAudit(func(e *AdminUserPasswordResetSentEvent) *audit.Entry {
@@ -414,7 +496,7 @@ func registerEventsForAuditLogging() {
 			Reason:  "not an instance admin",
 			Metadata: map[string]any{
 				"method": e.Method,
-				"path":   e.Path,
+				"path":   utils.TruncateUTF8(e.Path, audit.MaxPathLength),
 			},
 		}
 	})
@@ -930,78 +1012,6 @@ func (s *HandleTaskUpdatedMentions) Handle(msg *message.Message) (err error) {
 	return sess.Commit()
 }
 
-// HandleTaskUpdateLastUpdated  represents a listener
-type HandleTaskUpdateLastUpdated struct {
-}
-
-// Name defines the name for the HandleTaskUpdateLastUpdated listener
-func (s *HandleTaskUpdateLastUpdated) Name() string {
-	return "handle.task.update.last.updated"
-}
-
-// Handle is executed when the event HandleTaskUpdateLastUpdated listens on is fired
-func (s *HandleTaskUpdateLastUpdated) Handle(msg *message.Message) (err error) {
-	// Using a map here allows us to plug this listener to all kinds of task events
-	event := map[string]interface{}{}
-	err = json.Unmarshal(msg.Payload, &event)
-	if err != nil {
-		return err
-	}
-
-	task, is := event["task"].(map[string]interface{})
-	if !is {
-		log.Errorf("Event payload does not contain task")
-		return
-	}
-
-	taskID, is := task["id"]
-	if !is {
-		log.Errorf("Event payload does not contain a valid task ID")
-		return
-	}
-
-	var taskIDInt int64
-	switch v := taskID.(type) {
-	case int64:
-		taskIDInt = v
-	case int:
-		taskIDInt = int64(v)
-	case int32:
-		taskIDInt = int64(v)
-	case float64:
-		taskIDInt = int64(v)
-	case float32:
-		taskIDInt = int64(v)
-	default:
-		log.Errorf("Event payload does not contain a valid task ID")
-		return
-	}
-
-	sess := db.NewSession()
-	defer sess.Close()
-
-	err = updateTaskLastUpdated(sess, &Task{ID: taskIDInt})
-	if err != nil {
-		return err
-	}
-
-	// Also bump the project so the CalDAV ctag advances on changes to
-	// task sub-entities (relations, comments, attachments, assignees).
-	fullTask, err := GetTaskByIDSimple(sess, taskIDInt)
-	if err != nil {
-		if IsErrTaskDoesNotExist(err) {
-			return sess.Commit()
-		}
-		return err
-	}
-	err = updateProjectLastUpdated(sess, &Project{ID: fullTask.ProjectID})
-	if err != nil {
-		return err
-	}
-
-	return sess.Commit()
-}
-
 // UpdateTaskInSavedFilterViews  represents a listener
 type UpdateTaskInSavedFilterViews struct {
 }
@@ -1101,6 +1111,12 @@ func updateTasksInSavedFilterViews(tasks []*Task) (err error) {
 	state, err := preloadFilterViewState(s, viewsByTask)
 	if err != nil {
 		return err
+	}
+
+	// Locked once here: per-task locking inside the loop gives no global order.
+	err = lockViewsForPositionUpdate(s, kanbanFilterViews)
+	if err != nil {
+		return fmt.Errorf("could not lock kanban filter views: %w", err)
 	}
 
 	for _, task := range tasks {
@@ -1226,7 +1242,18 @@ func (wdl *WebhookDeliveryListener) Handle(msg *message.Message) error {
 		return nil
 	}
 
-	return webhook.sendWebhookPayload(evt.Payload)
+	if !webhook.IsEnabled {
+		return nil
+	}
+
+	if err := webhook.sendWebhookPayload(evt.Payload); err != nil {
+		// A target that is down or rejects the payload is the user's to fix, so
+		// don't report it — but still retry and eventually poison the message.
+		msg.Metadata.Set(events.MetadataSkipErrorReporting, "true")
+		return err
+	}
+
+	return nil
 }
 
 func getIDAsInt64(id interface{}) int64 {
@@ -1331,43 +1358,57 @@ func reloadDoerInEvent(s *xorm.Session, event map[string]interface{}) (doerID in
 	return doerID, nil
 }
 
-func reloadTaskInEvent(s *xorm.Session, event map[string]interface{}, doerID int64) error {
-	task, has := event["task"]
-	if !has || task == nil || doerID == 0 {
-		return nil
-	}
-
-	// guard the type assertion for task as well
-	t, ok := task.(map[string]interface{})
+func getTaskIDFromEvent(event map[string]interface{}) int64 {
+	t, ok := event["task"].(map[string]interface{})
 	if !ok {
-		return nil
+		return 0
 	}
+	return getIDAsInt64(t["id"])
+}
 
-	taskID, has := t["id"]
-	if !has || taskID == nil {
-		return nil
+// The payload's project_id is not trusted for routing; a stored task's project wins.
+func getProjectIDForEvent(s *xorm.Session, event map[string]interface{}) (int64, error) {
+	if id := getTaskIDFromEvent(event); id > 0 {
+		t, err := GetTaskByIDSimple(s, id)
+		if err == nil {
+			return t.ProjectID, nil
+		}
+		if !IsErrTaskDoesNotExist(err) {
+			return 0, err
+		}
 	}
+	return getProjectIDFromAnyEvent(event), nil
+}
 
-	id := getIDAsInt64(taskID)
+// Loads as the webhook owner since ReadOne never checks what relations, buckets and the subscription expose.
+func reloadTaskInEvent(s *xorm.Session, event map[string]interface{}, ownerID int64) (canRead bool, err error) {
+	id := getTaskIDFromEvent(event)
 	if id <= 0 {
-		return nil
+		return true, nil
 	}
 
+	owner := &user.User{ID: ownerID}
 	fullTask := Task{
 		ID: id,
 		Expand: []TaskCollectionExpandable{
 			TaskCollectionExpandBuckets,
 		},
 	}
-	err := fullTask.ReadOne(s, &user.User{ID: doerID})
-	if err != nil && !IsErrTaskDoesNotExist(err) {
-		return err
+	canRead, _, err = fullTask.CanRead(s, owner)
+	if IsErrTaskDoesNotExist(err) || IsErrTaskIsInTrash(err) {
+		// Already gone (task.deleted), keep the event's copy.
+		return true, nil
 	}
-	if err == nil {
-		event["task"] = fullTask
+	if err != nil || !canRead {
+		return false, err
 	}
 
-	return nil
+	err = fullTask.ReadOne(s, owner)
+	if err != nil {
+		return false, err
+	}
+	event["task"] = fullTask
+	return true, nil
 }
 
 func reloadProjectInEvent(s *xorm.Session, event map[string]interface{}, projectID, doerID int64) error {
@@ -1458,11 +1499,6 @@ func reloadEventData(s *xorm.Session, event map[string]interface{}, projectID in
 		return nil, 0, err
 	}
 
-	err = reloadTaskInEvent(s, event, doerID)
-	if err != nil {
-		return nil, doerID, err
-	}
-
 	err = reloadProjectInEvent(s, event, projectID, doerID)
 	if err != nil {
 		return nil, doerID, err
@@ -1481,6 +1517,153 @@ func reloadEventData(s *xorm.Session, event map[string]interface{}, projectID in
 	return event, doerID, nil
 }
 
+// Uses the closure table, not the parent walk, so a trashed tree's ancestors see project.deleted.
+func webhookProjectIDs(s *xorm.Session, projectID int64) ([]int64, error) {
+	ancestorIDs := []int64{}
+	err := s.Table(&ProjectAncestor{}).
+		Where(builder.Eq{"project_id": projectID}).
+		Cols("ancestor_id").
+		Find(&ancestorIDs)
+	if err != nil {
+		return nil, err
+	}
+	return append([]int64{projectID}, ancestorIDs...), nil
+}
+
+// popEventAncestorIDs removes the routing-only ancestor_ids of a purge event so it never reaches a payload.
+func popEventAncestorIDs(event map[string]interface{}) []int64 {
+	raw, _ := event["ancestor_ids"].([]interface{})
+	delete(event, "ancestor_ids")
+	ids := make([]int64, 0, len(raw))
+	for _, id := range raw {
+		ids = append(ids, getIDAsInt64(id))
+	}
+	return ids
+}
+
+// Nil once purged.
+func getProjectIncludingTrash(s *xorm.Session, projectID int64) (*Project, error) {
+	project, err := GetProjectSimpleByID(s, projectID)
+	if IsErrProjectDoesNotExist(err) {
+		project, err = getTrashedProject(s, projectID)
+	}
+	if IsErrProjectDoesNotExist(err) {
+		return nil, nil
+	}
+	return project, err
+}
+
+// Skips webhooks whose owner is inactive or can no longer read the project.
+// purgedAncestorIDs stands in for the closure rows a purge already deleted.
+func projectWebhooksForEvent(s *xorm.Session, projectID int64, eventName string, purgedAncestorIDs []int64) ([]*Webhook, error) {
+	matchingWebhooks := []*Webhook{}
+	if projectID <= 0 {
+		return matchingWebhooks, nil
+	}
+
+	projectIDs, err := webhookProjectIDs(s, projectID)
+	if err != nil {
+		return nil, err
+	}
+	projectIDs = append(projectIDs, purgedAncestorIDs...)
+
+	ws := []*Webhook{}
+	err = s.In("project_id", projectIDs).
+		And("is_enabled = ?", true).
+		OrderBy("id ASC").
+		Find(&ws)
+	if err != nil {
+		return nil, err
+	}
+
+	candidates := []*Webhook{}
+	ownerIDs := []int64{}
+	for _, w := range ws {
+		if slices.Contains(w.Events, eventName) {
+			candidates = append(candidates, w)
+			ownerIDs = append(ownerIDs, w.OwnerID)
+		}
+	}
+	if len(candidates) == 0 {
+		return matchingWebhooks, nil
+	}
+	owners, err := user.GetUsersByIDs(s, ownerIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	project, err := getProjectIncludingTrash(s, projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	parents := map[int64]*Project{}
+	if err := s.Unscoped().In("id", projectIDs).Find(&parents); err != nil {
+		return nil, err
+	}
+
+	for _, w := range candidates {
+		owner := owners[w.OwnerID]
+		if !webhookOwnerActive(owner) {
+			continue
+		}
+		if configured := parents[w.ProjectID]; configured != nil && w.ProjectID != projectID {
+			canRead, err := webhookOwnerCanRead(s, configured, owner)
+			if err != nil {
+				return nil, err
+			}
+			if !canRead {
+				continue
+			}
+		}
+		if project != nil {
+			canRead, err := webhookOwnerCanRead(s, project, owner)
+			if err != nil {
+				return nil, err
+			}
+			if !canRead {
+				continue
+			}
+		}
+		matchingWebhooks = append(matchingWebhooks, w)
+	}
+	return matchingWebhooks, nil
+}
+
+func webhookOwnerActive(owner *user.User) bool {
+	if owner == nil || owner.Status != user.StatusActive {
+		return false
+	}
+	return !owner.IsBot() || (owner.BotOwner != nil && user.CheckUserCanAuthenticate(owner.BotOwner) == nil)
+}
+
+func webhookOwnerCanRead(s *xorm.Session, project *Project, owner *user.User) (bool, error) {
+	if !project.DeletedAt.IsZero() {
+		_, _, err := getReadableTrashedProject(s, owner, project.ID)
+		if IsErrProjectDoesNotExist(err) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	canRead, _, err := project.CanRead(s, owner)
+	return canRead, err
+}
+
+func attachWebhookProject(s *xorm.Session, event map[string]interface{}, projectID, ownerID int64) error {
+	project := &Project{ID: projectID}
+	owner := &user.User{ID: ownerID}
+	canRead, permission, err := project.CanRead(s, owner)
+	if err != nil || !canRead {
+		return err
+	}
+	if err := project.ReadOne(s, owner); err != nil {
+		return err
+	}
+	project.MaxPermission = Ptr(Permission(permission))
+	event["project"] = project
+	return nil
+}
+
 // Handle is executed when the event WebhookListener listens on is fired
 func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 	var event map[string]interface{}
@@ -1492,7 +1675,10 @@ func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 	s := db.NewSession()
 	defer s.Close()
 
-	projectID := getProjectIDFromAnyEvent(event)
+	projectID, err := getProjectIDForEvent(s, event)
+	if err != nil {
+		return err
+	}
 	isUserDirected := IsUserDirectedEvent(wl.EventName)
 
 	// For non-user-directed events, we need a project ID
@@ -1501,36 +1687,9 @@ func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 		return nil
 	}
 
-	// Look up project-level webhooks
-	matchingWebhooks := []*Webhook{}
-	if projectID > 0 {
-		parents, err := GetAllParentProjects(s, projectID)
-		if err != nil {
-			return err
-		}
-
-		projectIDs := make([]int64, 0, len(parents)+1)
-		projectIDs = append(projectIDs, projectID)
-		for _, p := range parents {
-			projectIDs = append(projectIDs, p.ID)
-		}
-
-		ws := []*Webhook{}
-		err = s.In("project_id", projectIDs).
-			OrderBy("id ASC").
-			Find(&ws)
-		if err != nil {
-			return err
-		}
-
-		for _, w := range ws {
-			for _, e := range w.Events {
-				if e == wl.EventName {
-					matchingWebhooks = append(matchingWebhooks, w)
-					break
-				}
-			}
-		}
+	matchingWebhooks, err := projectWebhooksForEvent(s, projectID, wl.EventName, popEventAncestorIDs(event))
+	if err != nil {
+		return err
 	}
 
 	// Look up user-level webhooks for user-directed events
@@ -1539,18 +1698,24 @@ func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 		if userID > 0 {
 			userWebhooks := []*Webhook{}
 			err = s.Where("user_id = ? AND (project_id IS NULL OR project_id = 0)", userID).
+				And("is_enabled = ?", true).
 				OrderBy("id ASC").
 				Find(&userWebhooks)
 			if err != nil {
 				return err
 			}
 
+			ids := make([]int64, 0, len(userWebhooks))
 			for _, w := range userWebhooks {
-				for _, e := range w.Events {
-					if e == wl.EventName {
-						matchingWebhooks = append(matchingWebhooks, w)
-						break
-					}
+				ids = append(ids, w.OwnerID)
+			}
+			owners, err := user.GetUsersByIDs(s, ids)
+			if err != nil {
+				return err
+			}
+			for _, w := range userWebhooks {
+				if slices.Contains(w.Events, wl.EventName) && webhookOwnerActive(owners[w.OwnerID]) {
+					matchingWebhooks = append(matchingWebhooks, w)
 				}
 			}
 		}
@@ -1577,19 +1742,22 @@ func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 			perWebhookEvent[k] = v
 		}
 
-		if _, has := perWebhookEvent["project"]; !has && webhook.ProjectID > 0 {
-			project, err := GetProjectSimpleByID(s, webhook.ProjectID)
-			if err != nil && !IsErrProjectDoesNotExist(err) {
-				log.Errorf("Could not load project for webhook %d: %s", webhook.ID, err)
+		// Doer-less events (reminders, overdue) carry a server-built task and were never reloaded.
+		if doerID != 0 {
+			canRead, err := reloadTaskInEvent(s, perWebhookEvent, webhook.OwnerID)
+			if err != nil {
+				log.Errorf("Could not load task for webhook %d: %s", webhook.ID, err)
+				continue
 			}
-			if project != nil {
-				err = project.ReadOne(s, &user.User{ID: doerID})
-				if err != nil && !IsErrProjectDoesNotExist(err) {
-					log.Errorf("Could not load project for webhook %d: %s", webhook.ID, err)
-				}
-				if err == nil {
-					perWebhookEvent["project"] = project
-				}
+			if !canRead {
+				continue
+			}
+		}
+
+		if _, has := perWebhookEvent["project"]; !has && webhook.ProjectID > 0 {
+			err := attachWebhookProject(s, perWebhookEvent, projectID, webhook.OwnerID)
+			if err != nil && !IsErrProjectDoesNotExist(err) && !IsErrProjectIsInTrash(err) {
+				log.Errorf("Could not load project for webhook %d: %s", webhook.ID, err)
 			}
 		}
 
@@ -1615,38 +1783,6 @@ func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 
 ///////
 // Team Events
-
-// CleanupTaskAssignmentsAfterTeamRemoval represents a listener
-type CleanupTaskAssignmentsAfterTeamRemoval struct{}
-
-// Name defines the name of the listener
-func (l *CleanupTaskAssignmentsAfterTeamRemoval) Name() string {
-	return "task.assignees.cleanup.team_removal"
-}
-
-// Handle cleans up task assignments and subscriptions for members removed from teams
-func (l *CleanupTaskAssignmentsAfterTeamRemoval) Handle(msg *message.Message) (err error) {
-	event := &TeamMemberRemovedEvent{}
-	err = json.Unmarshal(msg.Payload, event)
-	if err != nil {
-		return err
-	}
-
-	s := db.NewSession()
-	defer s.Close()
-
-	if event == nil || event.Team == nil || event.Member == nil {
-		return nil
-	}
-
-	err = cleanupTaskMembersAfterTeamRemoval(s, event.Team.ID, event.Member.ID)
-	if err != nil {
-		_ = s.Rollback()
-		return err
-	}
-
-	return s.Commit()
-}
 
 // SendTeamMemberAddedNotification  represents a listener
 type SendTeamMemberAddedNotification struct {
@@ -1699,7 +1835,7 @@ func (s *HandleUserDataExport) Handle(msg *message.Message) (err error) {
 	sess := db.NewSession()
 	defer sess.Close()
 
-	err = ExportUserData(sess, event.User)
+	previousExportFileID, err := ExportUserData(sess, event.User)
 	if err != nil {
 		_ = sess.Rollback()
 		return
@@ -1707,7 +1843,13 @@ func (s *HandleUserDataExport) Handle(msg *message.Message) (err error) {
 
 	log.Debugf("Done exporting user data for user %d...", event.User.ID)
 
-	return sess.Commit()
+	err = sess.Commit()
+	if err != nil {
+		return err
+	}
+
+	deleteFileInNewSession(previousExportFileID)
+	return nil
 }
 
 type MarkTaskUnreadOnComment struct {
@@ -1724,7 +1866,10 @@ func (s *MarkTaskUnreadOnComment) Handle(msg *message.Message) (err error) {
 		return err
 	}
 
-	sess := db.NewSession()
+	sess, err := db.NewWriteSession()
+	if err != nil {
+		return err
+	}
 	defer sess.Close()
 
 	project, err := GetProjectSimpleByID(sess, event.Task.ProjectID)
@@ -1778,4 +1923,36 @@ func (s *MarkTaskUnreadOnComment) Handle(msg *message.Message) (err error) {
 	}
 
 	return sess.Commit()
+}
+
+// RevokeSessionsOnAccountLock deletes all sessions of a locked account.
+type RevokeSessionsOnAccountLock struct {
+}
+
+// Name defines the name for the RevokeSessionsOnAccountLock listener
+func (s *RevokeSessionsOnAccountLock) Name() string {
+	return "user.account.locked.revoke.sessions"
+}
+
+// Handle is executed when the event RevokeSessionsOnAccountLock listens on is fired
+func (s *RevokeSessionsOnAccountLock) Handle(msg *message.Message) (err error) {
+	event := &user.AccountLockedEvent{}
+	err = json.Unmarshal(msg.Payload, event)
+	if err != nil {
+		return err
+	}
+
+	sess := db.NewSession()
+	defer sess.Close()
+	defer events.CleanupPending(sess)
+
+	if err := DeleteAllUserSessions(sess, event.UserID); err != nil {
+		_ = sess.Rollback()
+		return err
+	}
+	if err := sess.Commit(); err != nil {
+		return err
+	}
+	events.DispatchPending(msg.Context(), sess)
+	return nil
 }

@@ -12,6 +12,13 @@
             "requested": "Someone requested to change the email address of your account to %[1]s. Your current address stays active until the new one is confirmed.",
             "warning": "If this wasn't you, change your password immediately and cancel the pending change in your account settings."
         },
+        "identity": {
+            "linked": {
+                "subject": "%[1]s was linked to your Vikunja account",
+                "message": "Your %[1]s account was linked to your Vikunja account on %[2]s. You can now log in with it.",
+                "warning": "If this wasn't you, change your password immediately, then unlink it in your account settings."
+            }
+        },
         "password": {
             "changed": {
                 "subject": "Your Password on Vikunja was changed",
@@ -31,9 +38,9 @@
                 "warning": "**If this was not you, someone else knows your password. You should set a new one immediately!**"
             },
             "account_locked": {
-                "subject": "We've disabled your account on Vikunja",
+                "subject": "We've locked your account on Vikunja",
                 "message": "Someone tried to log in with your credentials but failed to provide a valid TOTP passcode.",
-                "disabled": "After 10 failed attempts, we've disabled your account and reset your password. To set a new one, follow the instructions in the reset email we just sent you.",
+                "disabled": "After 10 failed attempts, we've locked your account. To unlock it, set a new password using the link in the reset email we just sent you.",
                 "reset_instructions": "If you did not receive an email with reset instructions, you can always request a new one at [%[1]s](%[2]s)."
             }
         },
@@ -43,6 +50,9 @@
                 "message": "Someone just tried to log in into your account with a wrong password three times in a row.",
                 "warning": "If this was not you, this could be someone else trying to break into your account.",
                 "enhance_security": "To enhance the security of you account you may want to set a stronger password or enable TOTP authentication in the settings:"
+            },
+            "account_locked": {
+                "message": "Someone tried to log in to your account with a wrong password too many times in a row."
             }
         },
         "account": {
@@ -103,7 +113,9 @@
                 "subject": "Task \"%[1]s\" (%[2]s) is overdue",
                 "message": "This is a friendly reminder of the task \"%[1]s\" (%[2]s) which is overdue %[3]s and not yet done.",
                 "multiple_subject": "Your overdue tasks",
-                "multiple_message": "You have the following overdue tasks:",
+                "multiple_message": "You have overdue tasks:",
+                "assigned_heading": "Assigned to you",
+                "followed_heading": "Tasks you follow",
                 "overdue_since": "since %[1]s",
                 "overdue_now": "now",
                 "overdue": "overdue %[1]s"

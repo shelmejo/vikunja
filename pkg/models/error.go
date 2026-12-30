@@ -21,9 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/user"
 	"code.vikunja.io/api/pkg/web"
 )
 
@@ -217,6 +220,38 @@ func (err ErrInvalidModel) HTTPError() web.HTTPError {
 		Code:     ErrCodeInvalidModel,
 		Message:  err.Error(),
 	}
+}
+
+type ErrInviteLinkInvalid struct{}
+
+func (err ErrInviteLinkInvalid) Error() string { return "This invite link is invalid or expired." }
+
+const ErrCodeInviteLinkInvalid = 2005
+
+func (err ErrInviteLinkInvalid) HTTPError() web.HTTPError {
+	return web.HTTPError{HTTPCode: http.StatusNotFound, Code: ErrCodeInviteLinkInvalid, Message: err.Error()}
+}
+
+type ErrInviteLinkDoesNotExist struct{}
+
+func (err ErrInviteLinkDoesNotExist) Error() string { return "This invite link does not exist." }
+
+const ErrCodeInviteLinkDoesNotExist = 2006
+
+func (err ErrInviteLinkDoesNotExist) HTTPError() web.HTTPError {
+	return web.HTTPError{HTTPCode: http.StatusNotFound, Code: ErrCodeInviteLinkDoesNotExist, Message: err.Error()}
+}
+
+type ErrInviteLinkExternalTeam struct{}
+
+func (err ErrInviteLinkExternalTeam) Error() string {
+	return "Externally managed teams cannot be attached to an invite link."
+}
+
+const ErrCodeInviteLinkExternalTeam = 2007
+
+func (err ErrInviteLinkExternalTeam) HTTPError() web.HTTPError {
+	return web.HTTPError{HTTPCode: http.StatusBadRequest, Code: ErrCodeInviteLinkExternalTeam, Message: err.Error()}
 }
 
 // ===========
@@ -565,6 +600,104 @@ func (err *ErrProjectHasNoBackground) HTTPError() web.HTTPError {
 	}
 }
 
+// ErrProjectIsInTrash is returned instead of ErrProjectDoesNotExist to callers who could reach the trashed project.
+type ErrProjectIsInTrash struct {
+	ID         int64      `json:"id"`
+	DeletedAt  time.Time  `json:"deleted_at"`
+	DeletedBy  *user.User `json:"deleted_by,omitempty"`
+	CanRestore bool       `json:"can_restore"`
+	// The topmost trashed ancestor, which has to be restored instead.
+	TrashedRootID  int64 `json:"trashed_root_id,omitempty"`
+	CanRestoreRoot bool  `json:"can_restore_root"`
+}
+
+// IsErrProjectIsInTrash checks if an error is ErrProjectIsInTrash.
+func IsErrProjectIsInTrash(err error) bool {
+	_, ok := err.(ErrProjectIsInTrash)
+	return ok
+}
+
+func (err ErrProjectIsInTrash) Error() string {
+	return fmt.Sprintf("The project is in the trash. [ID: %d]", err.ID)
+}
+
+// ErrCodeProjectIsInTrash holds the unique world-error code of this error
+const ErrCodeProjectIsInTrash = 3018
+
+// HTTPError holds the http error description
+func (err ErrProjectIsInTrash) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusNotFound,
+		Code:     ErrCodeProjectIsInTrash,
+		Message:  "This project is in the trash. Restore it first.",
+		Details:  err,
+	}
+}
+
+// ErrParentProjectIsInTrash is returned when restoring a project whose parent is still in the trash.
+type ErrParentProjectIsInTrash struct {
+	ProjectID       int64
+	ParentProjectID int64
+}
+
+// IsErrParentProjectIsInTrash checks if an error is ErrParentProjectIsInTrash.
+func IsErrParentProjectIsInTrash(err error) bool {
+	_, ok := err.(ErrParentProjectIsInTrash)
+	return ok
+}
+
+func (err ErrParentProjectIsInTrash) Error() string {
+	return fmt.Sprintf(
+		"Parent project is in the trash [ProjectID: %d, ParentProjectID: %d]",
+		err.ProjectID,
+		err.ParentProjectID,
+	)
+}
+
+// ErrCodeParentProjectIsInTrash holds the unique world-error code of this error
+const ErrCodeParentProjectIsInTrash = 3019
+
+// HTTPError holds the http error description
+func (err ErrParentProjectIsInTrash) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusPreconditionFailed,
+		Code:     ErrCodeParentProjectIsInTrash,
+		Message:  "The parent project is in the trash. Restore it first.",
+	}
+}
+
+// ErrParentProjectDoesNotExist is returned when restoring a project whose parent row is gone.
+type ErrParentProjectDoesNotExist struct {
+	ProjectID       int64
+	ParentProjectID int64
+}
+
+// IsErrParentProjectDoesNotExist checks if an error is ErrParentProjectDoesNotExist.
+func IsErrParentProjectDoesNotExist(err error) bool {
+	_, ok := err.(ErrParentProjectDoesNotExist)
+	return ok
+}
+
+func (err ErrParentProjectDoesNotExist) Error() string {
+	return fmt.Sprintf(
+		"Parent project does not exist [ProjectID: %d, ParentProjectID: %d]",
+		err.ProjectID,
+		err.ParentProjectID,
+	)
+}
+
+// ErrCodeParentProjectDoesNotExist holds the unique world-error code of this error
+const ErrCodeParentProjectDoesNotExist = 3021
+
+// HTTPError holds the http error description
+func (err ErrParentProjectDoesNotExist) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusPreconditionFailed,
+		Code:     ErrCodeParentProjectDoesNotExist,
+		Message:  "The parent project does not exist anymore.",
+	}
+}
+
 // ErrParentProjectIsArchived represents an error, where a project's parent is archived
 type ErrParentProjectIsArchived struct {
 	ProjectID       int64
@@ -587,6 +720,96 @@ const ErrCodeParentProjectIsArchived = 3016
 // HTTPError holds the http error description
 func (err ErrParentProjectIsArchived) HTTPError() web.HTTPError {
 	return web.HTTPError{HTTPCode: http.StatusPreconditionFailed, Code: ErrCodeParentProjectIsArchived, Message: "The parent project is archived. Un-archive the parent project first."}
+}
+
+// ErrInvalidDefaultProject represents an error where a user sets a default project they cannot write to
+type ErrInvalidDefaultProject struct {
+	ProjectID int64
+}
+
+// IsErrInvalidDefaultProject checks if an error is ErrInvalidDefaultProject.
+func IsErrInvalidDefaultProject(err error) bool {
+	_, ok := err.(*ErrInvalidDefaultProject)
+	return ok
+}
+
+func (err *ErrInvalidDefaultProject) Error() string {
+	return fmt.Sprintf("Invalid default project [ProjectID: %d]", err.ProjectID)
+}
+
+// ErrCodeInvalidDefaultProject holds the unique world-error code of this error
+const ErrCodeInvalidDefaultProject = 3017
+
+// HTTPError holds the http error description
+func (err *ErrInvalidDefaultProject) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeInvalidDefaultProject,
+		Message:  "The default project must be a project you can write to.",
+	}
+}
+
+// ErrProjectMoveTooLarge represents an error where moving a project would create too many hierarchy links
+type ErrProjectMoveTooLarge struct {
+	ProjectID       int64
+	MaxAncestorRows int
+}
+
+// IsErrProjectMoveTooLarge checks if an error is ErrProjectMoveTooLarge.
+func IsErrProjectMoveTooLarge(err error) bool {
+	var e *ErrProjectMoveTooLarge
+	return errors.As(err, &e)
+}
+
+func (err *ErrProjectMoveTooLarge) Error() string {
+	return fmt.Sprintf("Project move creates too many ancestor links [ProjectID: %d, MaxAncestorRows: %d]", err.ProjectID, err.MaxAncestorRows)
+}
+
+// ErrCodeProjectMoveTooLarge holds the unique world-error code of this error
+const ErrCodeProjectMoveTooLarge = 3020
+
+// HTTPError holds the http error description
+func (err *ErrProjectMoveTooLarge) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeProjectMoveTooLarge,
+		Message:  "This project hierarchy is too large to be moved below the chosen parent project.",
+	}
+}
+
+// ErrAccessLossNeedsConfirmation represents an error where moving a project would make users lose access to their webhooks or link shares
+type ErrAccessLossNeedsConfirmation struct {
+	Webhooks   int64
+	LinkShares int64
+}
+
+// IsErrAccessLossNeedsConfirmation checks if an error is ErrAccessLossNeedsConfirmation.
+func IsErrAccessLossNeedsConfirmation(err error) bool {
+	var e *ErrAccessLossNeedsConfirmation
+	return errors.As(err, &e)
+}
+
+func (err *ErrAccessLossNeedsConfirmation) Error() string {
+	return fmt.Sprintf("Users would lose access to projects holding their webhooks or link shares [Webhooks: %d, LinkShares: %d]", err.Webhooks, err.LinkShares)
+}
+
+// ErrCodeAccessLossNeedsConfirmation holds the unique world-error code of this error
+const ErrCodeAccessLossNeedsConfirmation = 3022
+
+// HTTPError holds the http error description
+func (err *ErrAccessLossNeedsConfirmation) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusConflict,
+		Code:     ErrCodeAccessLossNeedsConfirmation,
+		Message: fmt.Sprintf(
+			"Users would lose access to projects holding webhooks they own or link shares they created (webhooks: %d, link shares: %d). Set delete_webhooks and revoke_link_shares to choose what happens to them and resend without ask_before_access_loss.",
+			err.Webhooks, err.LinkShares,
+		),
+		I18nParams: map[string]string{
+			"webhooks":    strconv.FormatInt(err.Webhooks, 10),
+			"link_shares": strconv.FormatInt(err.LinkShares, 10),
+		},
+	}
 }
 
 // ==============
@@ -732,6 +955,61 @@ func (err ErrTaskDoesNotExist) HTTPError() web.HTTPError {
 	return web.HTTPError{HTTPCode: http.StatusNotFound, Code: ErrCodeTaskDoesNotExist, Message: "This task does not exist"}
 }
 
+// ErrTaskIsInTrash is returned instead of ErrTaskDoesNotExist to callers who can read the trashed task's project.
+type ErrTaskIsInTrash struct {
+	ID         int64      `json:"id"`
+	ProjectID  int64      `json:"project_id"`
+	DeletedAt  time.Time  `json:"deleted_at"`
+	DeletedBy  *user.User `json:"deleted_by,omitempty"`
+	CanRestore bool       `json:"can_restore"`
+}
+
+// IsErrTaskIsInTrash checks if an error is a ErrTaskIsInTrash.
+func IsErrTaskIsInTrash(err error) bool {
+	_, ok := err.(ErrTaskIsInTrash)
+	return ok
+}
+
+func (err ErrTaskIsInTrash) Error() string {
+	return fmt.Sprintf("The task is in the trash. [ID: %d]", err.ID)
+}
+
+// ErrCodeTaskIsInTrash holds the unique world-error code of this error
+const ErrCodeTaskIsInTrash = 4040
+
+// HTTPError holds the http error description
+func (err ErrTaskIsInTrash) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusNotFound,
+		Code:     ErrCodeTaskIsInTrash,
+		Message:  "This task is in the trash.",
+		Details:  err,
+	}
+}
+
+type ErrTaskIsNotInTrash struct {
+	ID int64
+}
+
+func IsErrTaskIsNotInTrash(err error) bool {
+	_, ok := err.(ErrTaskIsNotInTrash)
+	return ok
+}
+
+func (err ErrTaskIsNotInTrash) Error() string {
+	return fmt.Sprintf("The task is not in the trash. [ID: %d]", err.ID)
+}
+
+const ErrCodeTaskIsNotInTrash = 4042
+
+func (err ErrTaskIsNotInTrash) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusConflict,
+		Code:     ErrCodeTaskIsNotInTrash,
+		Message:  "This task is not in the trash.",
+	}
+}
+
 // ErrBulkTasksMustBeInSameProject represents a "ErrBulkTasksMustBeInSameProject" kind of error.
 type ErrBulkTasksMustBeInSameProject struct {
 	ShouldBeID int64
@@ -775,6 +1053,80 @@ const ErrCodeBulkTasksNeedAtLeastOne = 4004
 // HTTPError holds the http error description
 func (err ErrBulkTasksNeedAtLeastOne) HTTPError() web.HTTPError {
 	return web.HTTPError{HTTPCode: http.StatusBadRequest, Code: ErrCodeBulkTasksNeedAtLeastOne, Message: "Need at least one tasks to do bulk editing."}
+}
+
+// ErrBulkTaskUpdateTooManyTasks represents an error where a bulk task update names more tasks than allowed.
+type ErrBulkTaskUpdateTooManyTasks struct {
+	Count int
+	Max   int
+}
+
+// IsErrBulkTaskUpdateTooManyTasks checks if an error is ErrBulkTaskUpdateTooManyTasks.
+func IsErrBulkTaskUpdateTooManyTasks(err error) bool {
+	_, ok := err.(ErrBulkTaskUpdateTooManyTasks)
+	return ok
+}
+
+func (err ErrBulkTaskUpdateTooManyTasks) Error() string {
+	return fmt.Sprintf("Too many tasks in bulk update. [Count: %d]", err.Count)
+}
+
+// ErrCodeBulkTaskUpdateTooManyTasks holds the unique world-error code of this error.
+const ErrCodeBulkTaskUpdateTooManyTasks = 4043
+
+// HTTPError holds the http error description.
+func (err ErrBulkTaskUpdateTooManyTasks) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeBulkTaskUpdateTooManyTasks,
+		Message:  fmt.Sprintf("A bulk task update can contain at most %d tasks, got %d.", err.Max, err.Count),
+	}
+}
+
+// ErrBulkTaskFieldsRequired represents an error where a bulk task update names no fields to update.
+type ErrBulkTaskFieldsRequired struct{}
+
+// IsErrBulkTaskFieldsRequired checks if an error is a ErrBulkTaskFieldsRequired.
+func IsErrBulkTaskFieldsRequired(err error) bool {
+	_, ok := err.(ErrBulkTaskFieldsRequired)
+	return ok
+}
+
+func (err ErrBulkTaskFieldsRequired) Error() string {
+	return "Need at least one field when bulk editing tasks"
+}
+
+// ErrCodeBulkTaskFieldsRequired holds the unique world-error code of this error
+const ErrCodeBulkTaskFieldsRequired = 4036
+
+// HTTPError holds the http error description
+func (err ErrBulkTaskFieldsRequired) HTTPError() web.HTTPError {
+	return web.HTTPError{HTTPCode: http.StatusBadRequest, Code: ErrCodeBulkTaskFieldsRequired, Message: "Need at least one field to do bulk editing."}
+}
+
+// ErrBulkTaskSelectionConflict represents an error where a bulk task update names both task ids and a selector.
+type ErrBulkTaskSelectionConflict struct{}
+
+// IsErrBulkTaskSelectionConflict checks if an error is a ErrBulkTaskSelectionConflict.
+func IsErrBulkTaskSelectionConflict(err error) bool {
+	_, ok := err.(ErrBulkTaskSelectionConflict)
+	return ok
+}
+
+func (err ErrBulkTaskSelectionConflict) Error() string {
+	return "Bulk editing takes either task ids or a selector, not both"
+}
+
+// ErrCodeBulkTaskSelectionConflict holds the unique world-error code of this error
+const ErrCodeBulkTaskSelectionConflict = 4045
+
+// HTTPError holds the http error description
+func (err ErrBulkTaskSelectionConflict) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeBulkTaskSelectionConflict,
+		Message:  "Provide either task ids or a selector to do bulk editing, not both.",
+	}
 }
 
 // ErrNoPermissionToSeeTask represents an error where a user does not have the permission to see a task
@@ -997,7 +1349,63 @@ func (err ErrTaskAttachmentIsTooLarge) HTTPError() web.HTTPError {
 	return web.HTTPError{
 		HTTPCode: http.StatusBadRequest,
 		Code:     ErrCodeTaskAttachmentIsTooLarge,
-		Message:  fmt.Sprintf("The task attachment exceeds the configured file size of %d bytes, filesize was %d", config.FilesMaxSize.GetInt64(), err.Size),
+		Message:  fmt.Sprintf("The task attachment exceeds the configured file size of %d bytes, filesize was %d", config.GetMaxFileSizeInBytes(), err.Size),
+	}
+}
+
+// ErrTaskAttachmentNotPreviewable represents an error where a preview was requested for an attachment that has none.
+type ErrTaskAttachmentNotPreviewable struct {
+	Err error
+}
+
+// IsErrTaskAttachmentNotPreviewable checks if an error is ErrTaskAttachmentNotPreviewable.
+func IsErrTaskAttachmentNotPreviewable(err error) bool {
+	var notPreviewable ErrTaskAttachmentNotPreviewable
+	return errors.As(err, &notPreviewable)
+}
+
+func (err ErrTaskAttachmentNotPreviewable) Error() string {
+	return fmt.Sprintf("Task attachment is not previewable: %v", err.Err)
+}
+
+func (err ErrTaskAttachmentNotPreviewable) Unwrap() error {
+	return err.Err
+}
+
+// ErrCodeTaskAttachmentNotPreviewable holds the unique world-error code of this error
+const ErrCodeTaskAttachmentNotPreviewable = 4038
+
+// HTTPError holds the http error description
+func (err ErrTaskAttachmentNotPreviewable) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusUnprocessableEntity,
+		Code:     ErrCodeTaskAttachmentNotPreviewable,
+		Message:  "This attachment has no preview.",
+	}
+}
+
+// ErrInvalidPreviewSize represents an error where a preview was requested in a size that does not exist.
+type ErrInvalidPreviewSize struct{}
+
+// IsErrInvalidPreviewSize checks if an error is ErrInvalidPreviewSize.
+func IsErrInvalidPreviewSize(err error) bool {
+	var invalid ErrInvalidPreviewSize
+	return errors.As(err, &invalid)
+}
+
+func (err ErrInvalidPreviewSize) Error() string {
+	return "Invalid task attachment preview size"
+}
+
+// ErrCodeInvalidPreviewSize holds the unique world-error code of this error
+const ErrCodeInvalidPreviewSize = 4039
+
+// HTTPError holds the http error description
+func (err ErrInvalidPreviewSize) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusUnprocessableEntity,
+		Code:     ErrCodeInvalidPreviewSize,
+		Message:  "The preview size must be one of sm, md, lg or xl.",
 	}
 }
 
@@ -1080,6 +1488,34 @@ func (err ErrTaskCommentDoesNotExist) HTTPError() web.HTTPError {
 		HTTPCode: http.StatusNotFound,
 		Code:     ErrCodeTaskCommentDoesNotExist,
 		Message:  "This task comment does not exist",
+	}
+}
+
+// ErrTaskReferenceDoesNotExist represents an error where a task reference does not exist
+type ErrTaskReferenceDoesNotExist struct {
+	ID     int64
+	TaskID int64
+}
+
+// IsErrTaskReferenceDoesNotExist checks if an error is ErrTaskReferenceDoesNotExist.
+func IsErrTaskReferenceDoesNotExist(err error) bool {
+	_, ok := err.(ErrTaskReferenceDoesNotExist)
+	return ok
+}
+
+func (err ErrTaskReferenceDoesNotExist) Error() string {
+	return fmt.Sprintf("Task reference does not exist [ID: %d, TaskID: %d]", err.ID, err.TaskID)
+}
+
+// ErrCodeTaskReferenceDoesNotExist holds the unique world-error code of this error
+const ErrCodeTaskReferenceDoesNotExist = 4044
+
+// HTTPError holds the http error description
+func (err ErrTaskReferenceDoesNotExist) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusNotFound,
+		Code:     ErrCodeTaskReferenceDoesNotExist,
+		Message:  "This task reference does not exist",
 	}
 }
 
@@ -1188,8 +1624,17 @@ func (err ErrInvalidTaskFilterValue) HTTPError() web.HTTPError {
 	return web.HTTPError{
 		HTTPCode: http.StatusBadRequest,
 		Code:     ErrCodeInvalidTaskFilterValue,
-		Message:  fmt.Sprintf("The task filter value '%s' for field '%s' is invalid.", err.Value, err.Field),
+		Message:  fmt.Sprintf("The task filter value '%s' for field '%s' is invalid.", err.Value, err.Field) + wordConcatenatorHint(err.Value),
 	}
+}
+
+// The value regex runs up to the next & or |, so `a = 1 and b = 2` lands here as one value.
+func wordConcatenatorHint(value any) string {
+	padded := " " + strings.ToLower(fmt.Sprint(value)) + " "
+	if strings.Contains(padded, " and ") || strings.Contains(padded, " or ") {
+		return " Combine conditions with && and ||, not 'and' and 'or'."
+	}
+	return ""
 }
 
 // ErrAttachmentDoesNotBelongToTask represents an error where the provided task cover attachment does not belong to the same task
@@ -1304,6 +1749,34 @@ func (err ErrTaskRelationCycle) HTTPError() web.HTTPError {
 	}
 }
 
+// ErrTaskRelationHierarchyTooLarge represents an error where a task hierarchy is too large to check for cycles
+type ErrTaskRelationHierarchyTooLarge struct {
+	TaskID   int64
+	MaxTasks int
+}
+
+// IsErrTaskRelationHierarchyTooLarge checks if an error is ErrTaskRelationHierarchyTooLarge.
+func IsErrTaskRelationHierarchyTooLarge(err error) bool {
+	var e ErrTaskRelationHierarchyTooLarge
+	return errors.As(err, &e)
+}
+
+func (err ErrTaskRelationHierarchyTooLarge) Error() string {
+	return fmt.Sprintf("Task hierarchy is too large to check for relation cycles [TaskID: %v, MaxTasks: %v]", err.TaskID, err.MaxTasks)
+}
+
+// ErrCodeTaskRelationHierarchyTooLarge holds the unique world-error code of this error
+const ErrCodeTaskRelationHierarchyTooLarge = 4041
+
+// HTTPError holds the http error description
+func (err ErrTaskRelationHierarchyTooLarge) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeTaskRelationHierarchyTooLarge,
+		Message:  fmt.Sprintf("The task hierarchy contains more than %d tasks.", err.MaxTasks),
+	}
+}
+
 // ErrInvalidFilterExpression represents an error where the task filter expression was invalid
 type ErrInvalidFilterExpression struct {
 	Expression      string
@@ -1328,7 +1801,7 @@ func (err ErrInvalidFilterExpression) HTTPError() web.HTTPError {
 	return web.HTTPError{
 		HTTPCode: http.StatusBadRequest,
 		Code:     ErrCodeInvalidFilterExpression,
-		Message:  fmt.Sprintf("The filter expression '%s' is invalid: %v", err.Expression, err.ExpressionError),
+		Message:  fmt.Sprintf("The filter expression is invalid: %v", err.ExpressionError),
 	}
 }
 
@@ -2024,6 +2497,58 @@ func (err ErrTaskAlreadyExistsInBucket) HTTPError() web.HTTPError {
 	}
 }
 
+type ErrTooManyBuckets struct {
+	ProjectViewID int64
+	Max           int
+}
+
+func IsErrTooManyBuckets(err error) bool {
+	_, ok := err.(ErrTooManyBuckets)
+	return ok
+}
+
+func (err ErrTooManyBuckets) Error() string {
+	return fmt.Sprintf("Project view has too many buckets [ProjectViewID: %d, Max: %d]", err.ProjectViewID, err.Max)
+}
+
+const ErrCodeTooManyBuckets = 10007
+
+func (err ErrTooManyBuckets) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusPreconditionFailed,
+		Code:     ErrCodeTooManyBuckets,
+		Message:  fmt.Sprintf("A project view can have at most %d buckets.", err.Max),
+	}
+}
+
+// ErrBucketNotInManualKanbanView represents an error where a bucket is requested whose view is not a kanban view with manual buckets.
+type ErrBucketNotInManualKanbanView struct {
+	BucketID      int64
+	ProjectViewID int64
+}
+
+// IsErrBucketNotInManualKanbanView checks if an error is ErrBucketNotInManualKanbanView.
+func IsErrBucketNotInManualKanbanView(err error) bool {
+	_, ok := err.(ErrBucketNotInManualKanbanView)
+	return ok
+}
+
+func (err ErrBucketNotInManualKanbanView) Error() string {
+	return fmt.Sprintf("Bucket is not in a kanban view with manual buckets [BucketID: %d, ProjectViewID: %d]", err.BucketID, err.ProjectViewID)
+}
+
+// ErrCodeBucketNotInManualKanbanView holds the unique world-error code of this error
+const ErrCodeBucketNotInManualKanbanView = 10008
+
+// HTTPError holds the http error description
+func (err ErrBucketNotInManualKanbanView) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeBucketNotInManualKanbanView,
+		Message:  "This bucket is not in a kanban view with manual buckets.",
+	}
+}
+
 // =============
 // Saved Filters
 // =============
@@ -2312,6 +2837,36 @@ func (err *ErrInvalidAPITokenPermission) HTTPError() web.HTTPError {
 	}
 }
 
+// ErrAPITokenDoesNotExist represents an error where an api token does not exist
+type ErrAPITokenDoesNotExist struct {
+	TokenID int64
+}
+
+// IsErrAPITokenDoesNotExist checks if an error is ErrAPITokenDoesNotExist.
+func IsErrAPITokenDoesNotExist(err error) bool {
+	if _, ok := err.(ErrAPITokenDoesNotExist); ok {
+		return true
+	}
+	_, ok := err.(*ErrAPITokenDoesNotExist)
+	return ok
+}
+
+func (err ErrAPITokenDoesNotExist) Error() string {
+	return fmt.Sprintf("API token does not exist [TokenID: %v]", err.TokenID)
+}
+
+// ErrCodeAPITokenDoesNotExist holds the unique world-error code of this error
+const ErrCodeAPITokenDoesNotExist = 14017
+
+// HTTPError holds the http error description
+func (err ErrAPITokenDoesNotExist) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusNotFound,
+		Code:     ErrCodeAPITokenDoesNotExist,
+		Message:  "This API token does not exist.",
+	}
+}
+
 // OIDC errors
 const ErrCodeOpenIDError = 15001
 
@@ -2338,6 +2893,91 @@ type ErrOpenIDBadRequestWithDetails struct {
 
 func (err *ErrOpenIDBadRequestWithDetails) Error() string {
 	return err.Message
+}
+
+// ErrUserIdentityLinkedToOtherUser represents an error where an OIDC identity
+// already belongs to another user, either linked or as an OIDC-created user.
+type ErrUserIdentityLinkedToOtherUser struct {
+	Issuer string
+}
+
+// IsErrUserIdentityLinkedToOtherUser checks if an error is ErrUserIdentityLinkedToOtherUser.
+func IsErrUserIdentityLinkedToOtherUser(err error) bool {
+	var e *ErrUserIdentityLinkedToOtherUser
+	return errors.As(err, &e)
+}
+
+func (err *ErrUserIdentityLinkedToOtherUser) Error() string {
+	return fmt.Sprintf("OpenID identity is already linked to another user [Issuer: %s]", err.Issuer)
+}
+
+// ErrCodeUserIdentityLinkedToOtherUser holds the unique world-error code of this error
+const ErrCodeUserIdentityLinkedToOtherUser = 15002
+
+// HTTPError holds the http error description
+func (err *ErrUserIdentityLinkedToOtherUser) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusConflict,
+		Code:     ErrCodeUserIdentityLinkedToOtherUser,
+		Message:  "This account at the identity provider is already linked to another account.",
+	}
+}
+
+// ErrUserIdentityProviderAlreadyLinked represents an error where a user
+// already has an identity from the same issuer.
+type ErrUserIdentityProviderAlreadyLinked struct {
+	UserID int64
+	Issuer string
+}
+
+// IsErrUserIdentityProviderAlreadyLinked checks if an error is ErrUserIdentityProviderAlreadyLinked.
+func IsErrUserIdentityProviderAlreadyLinked(err error) bool {
+	var e *ErrUserIdentityProviderAlreadyLinked
+	return errors.As(err, &e)
+}
+
+func (err *ErrUserIdentityProviderAlreadyLinked) Error() string {
+	return fmt.Sprintf("User already has an identity from this issuer [UserID: %d, Issuer: %s]", err.UserID, err.Issuer)
+}
+
+// ErrCodeUserIdentityProviderAlreadyLinked holds the unique world-error code of this error
+const ErrCodeUserIdentityProviderAlreadyLinked = 15003
+
+// HTTPError holds the http error description
+func (err *ErrUserIdentityProviderAlreadyLinked) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusConflict,
+		Code:     ErrCodeUserIdentityProviderAlreadyLinked,
+		Message:  "You already linked an account of this provider. Unlink it first.",
+	}
+}
+
+// ErrUserIdentityDoesNotExist represents an error where a linked identity
+// does not exist or belongs to another user.
+type ErrUserIdentityDoesNotExist struct {
+	ID int64
+}
+
+// IsErrUserIdentityDoesNotExist checks if an error is ErrUserIdentityDoesNotExist.
+func IsErrUserIdentityDoesNotExist(err error) bool {
+	var e *ErrUserIdentityDoesNotExist
+	return errors.As(err, &e)
+}
+
+func (err *ErrUserIdentityDoesNotExist) Error() string {
+	return fmt.Sprintf("Linked identity does not exist [ID: %d]", err.ID)
+}
+
+// ErrCodeUserIdentityDoesNotExist holds the unique world-error code of this error
+const ErrCodeUserIdentityDoesNotExist = 15004
+
+// HTTPError holds the http error description
+func (err *ErrUserIdentityDoesNotExist) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusNotFound,
+		Code:     ErrCodeUserIdentityDoesNotExist,
+		Message:  "This linked account does not exist.",
+	}
 }
 
 // ==============
@@ -2444,6 +3084,32 @@ func (err *ErrRefreshTokenAlreadyUsed) HTTPError() web.HTTPError {
 		HTTPCode: http.StatusUnauthorized,
 		Code:     ErrCodeRefreshTokenAlreadyUsed,
 		Message:  "Refresh token already used.",
+	}
+}
+
+// ErrNoRefreshToken represents an error where the refresh request carried no
+// refresh-token cookie, so retrying it cannot succeed.
+type ErrNoRefreshToken struct{}
+
+// IsErrNoRefreshToken checks if an error is ErrNoRefreshToken.
+func IsErrNoRefreshToken(err error) bool {
+	_, ok := err.(*ErrNoRefreshToken)
+	return ok
+}
+
+func (err *ErrNoRefreshToken) Error() string {
+	return "No refresh token provided"
+}
+
+// ErrCodeNoRefreshToken holds the unique world-error code of this error
+const ErrCodeNoRefreshToken = 16005
+
+// HTTPError holds the http error description
+func (err *ErrNoRefreshToken) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusUnauthorized,
+		Code:     ErrCodeNoRefreshToken,
+		Message:  "No refresh token provided.",
 	}
 }
 
@@ -2658,7 +3324,7 @@ func (err ErrTimeEntryDoesNotExist) HTTPError() web.HTTPError {
 }
 
 // ErrTimeEntryInvalidContainer represents an error where a time entry is attached
-// to both a task and a project, or to neither (violating the XOR invariant).
+// to both a task and a project.
 type ErrTimeEntryInvalidContainer struct {
 	TaskID    int64
 	ProjectID int64
@@ -2671,7 +3337,7 @@ func IsErrTimeEntryInvalidContainer(err error) bool {
 }
 
 func (err ErrTimeEntryInvalidContainer) Error() string {
-	return fmt.Sprintf("Time entry must be attached to exactly one of task or project [TaskID: %v, ProjectID: %v]", err.TaskID, err.ProjectID)
+	return fmt.Sprintf("Time entry can be attached to a task or a project, not both [TaskID: %v, ProjectID: %v]", err.TaskID, err.ProjectID)
 }
 
 // ErrCodeTimeEntryInvalidContainer holds the unique world-error code of this error
@@ -2682,7 +3348,7 @@ func (err ErrTimeEntryInvalidContainer) HTTPError() web.HTTPError {
 	return web.HTTPError{
 		HTTPCode: http.StatusBadRequest,
 		Code:     ErrCodeTimeEntryInvalidContainer,
-		Message:  "A time entry must be attached to exactly one of a task or a project.",
+		Message:  "A time entry can be attached to a task or a project, not both.",
 	}
 }
 

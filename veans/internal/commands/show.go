@@ -17,22 +17,27 @@
 package commands
 
 import (
-	"encoding/json"
-
 	"github.com/spf13/cobra"
 )
 
 func newShowCmd() *cobra.Command {
+	var (
+		fieldsRaw string
+		taskIDArg int64
+	)
 	cmd := &cobra.Command{
-		Use:   "show <id>",
-		Short: "Show a task by PROJ-NN, #NN, or numeric ID",
-		Args:  cobra.ExactArgs(1),
+		Use:   "show <PROJ-NN|#NN|NN> | show --id <task id>",
+		Short: "Show a task by PROJ-NN, #NN, NN (project index), or --id <task id>",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rt, err := loadRuntime()
+			fields, err := parseFields(fieldsRaw)
 			if err != nil {
 				return err
 			}
-			id, err := rt.resolveTaskID(cmd.Context(), args[0])
+			rt, err := loadRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			id, err := rt.taskID(cmd.Context(), args, taskIDArg)
 			if err != nil {
 				return err
 			}
@@ -40,8 +45,10 @@ func newShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(task)
+			return rt.printTask(cmd.OutOrStdout(), fields, task)
 		},
 	}
+	cmd.Args = addTaskIDFlag(cmd, &taskIDArg)
+	addFieldsFlag(cmd, &fieldsRaw)
 	return cmd
 }

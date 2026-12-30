@@ -18,14 +18,18 @@ package models
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
@@ -39,6 +43,7 @@ import (
 	"github.com/jinzhu/copier"
 	"xorm.io/builder"
 	"xorm.io/xorm"
+	"xorm.io/xorm/schemas"
 )
 
 type TaskRepeatMode int
@@ -70,6 +75,20 @@ func validateTaskForCreation(t *Task) error {
 	return validateRepeatAfter(t.RepeatAfter)
 }
 
+const MaxTaskTitleLength = 1000
+const MaxRemindersPerTask = 100
+
+// validateTaskLimits only checks what an update changes, so tasks already over a limit stay editable. old is nil on create.
+func validateTaskLimits(t, old *Task) error {
+	if (old == nil || t.Title != old.Title) && utf8.RuneCountInString(t.Title) > MaxTaskTitleLength {
+		return InvalidFieldErrorWithMessage([]string{"title"}, fmt.Sprintf("The task title may be at most %d characters long.", MaxTaskTitleLength))
+	}
+	if (old == nil || len(t.Reminders) > len(old.Reminders)) && len(t.Reminders) > MaxRemindersPerTask {
+		return InvalidFieldErrorWithMessage([]string{"reminders"}, fmt.Sprintf("A task may have at most %d reminders.", MaxRemindersPerTask))
+	}
+	return nil
+}
+
 // Task represents a task in a project
 type Task struct {
 	// The unique, numeric id of this task.
@@ -78,16 +97,17 @@ type Task struct {
 	Title string `xorm:"TEXT not null" json:"title" valid:"minstringlength(1)" minLength:"1" doc:"The task title. This is what you'll see in the project."`
 	// The task description.
 	Description string `xorm:"longtext null" json:"description"`
+	// The project this task belongs to.
+	// Must precede done/due_date: xorm orders composite index columns by struct field order.
+	ProjectID int64 `xorm:"bigint INDEX not null unique(tasks_project_index) index(project_done_due_date)" json:"project_id" param:"project" doc:"The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project)."`
 	// Whether a task is done or not.
-	Done bool `xorm:"INDEX null index(done_due_date)" json:"done"`
+	Done bool `xorm:"INDEX null index(project_done_due_date)" json:"done"`
 	// The time when a task was marked as done. This field is system-controlled and cannot be set via API.
 	DoneAt time.Time `xorm:"INDEX null 'done_at'" json:"done_at" readOnly:"true" doc:"When the task was marked as done. Set by the server; ignored on write."`
 	// The time when the task is due.
-	DueDate time.Time `xorm:"DATETIME INDEX null index(done_due_date) 'due_date'" json:"due_date"`
+	DueDate time.Time `xorm:"DATETIME INDEX null index(project_done_due_date) 'due_date'" json:"due_date"`
 	// An array of reminders that are associated with this task.
 	Reminders []*TaskReminder `xorm:"-" json:"reminders"`
-	// The project this task belongs to.
-	ProjectID int64 `xorm:"bigint INDEX not null unique(tasks_project_index)" json:"project_id" param:"project" doc:"The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project)."`
 	// An amount in seconds this task repeats itself. If this is set, when marking the task as done, it will mark itself as "undone" and then increase all remindes and the due date by its amount.
 	RepeatAfter int64 `xorm:"bigint INDEX null" json:"repeat_after" valid:"range(0|9223372036854775807)" doc:"The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount."`
 	// Can have three possible values which will trigger when the task is marked as done: 0 = repeats after the amount specified in repeat_after, 1 = repeats all dates each months (ignoring repeat_after), 3 = repeats from the current date rather than the last set date.
@@ -99,11 +119,11 @@ type Task struct {
 	// When this task ends.
 	EndDate time.Time `xorm:"DATETIME INDEX null 'end_date'" json:"end_date" query:"-"`
 	// An array of users who are assigned to this task
-	Assignees []*user.User `xorm:"-" json:"assignees" readOnly:"true" doc:"The users assigned to this task. Read-only here; use the task-assignee endpoints to change assignments."`
+	Assignees []*user.User `xorm:"-" json:"assignees" doc:"The users assigned to this task. On write, users are matched by id and replace the current assignees."`
 	// An array of labels which are associated with this task. This property is read-only, you must use the separate endpoint to add labels to a task.
 	Labels []*Label `xorm:"-" json:"labels" readOnly:"true" doc:"The labels on this task. Read-only here; use the label-task endpoints to add or remove labels."`
 	// The task color in hex
-	HexColor string `xorm:"varchar(6) null" json:"hex_color" valid:"runelength(0|7)" maxLength:"7" doc:"The task color as a hex string without the leading '#'."`
+	HexColor string `xorm:"varchar(6) null" json:"hex_color" valid:"hexcolor" maxLength:"7" doc:"The task color as a hex string without the leading '#'."`
 	// Determines how far a task is left from being done
 	PercentDone float64 `xorm:"DOUBLE null" json:"percent_done" doc:"How far the task is from done, between 0 and 1."`
 
@@ -141,9 +161,9 @@ type Task struct {
 	// omitzero keeps the field out of the JSON of regular tasks — it only ever appears on soft-deleted ones (the later trash listing).
 	DeletedAt time.Time `xorm:"deleted datetime null INDEX 'deleted_at'" json:"deleted_at,omitzero" readOnly:"true" doc:"When this task was soft-deleted. Soft-deleted tasks are kept for 30 days before they are removed permanently."`
 
-	// The bucket id. Will only be populated when the task is accessed via a view with buckets.
-	// Can be used to move a task between buckets. In that case, the new bucket must be in the same view as the old one.
-	BucketID int64 `xorm:"-" json:"bucket_id" doc:"The bucket the task is in. Only populated when the task is accessed via a view with buckets. To move a task between buckets, the new bucket must be in the same view as the old one."`
+	// The bucket id. Populated for the view with buckets the task is read through.
+	// Task updates never move the task; use the task-bucket endpoint for that.
+	BucketID int64 `xorm:"-" json:"bucket_id" doc:"The bucket the task is in, for the view with buckets it is read through. Task updates do not move the task: they return its current bucket in the sent bucket's view, or 0 if it has none there. Use task-bucket-update (PUT /projects/{project}/views/{view}/buckets/{bucket}/tasks) to move it."`
 
 	// All buckets across all views this task is part of. Only present when fetching tasks with the `expand` parameter set to `buckets`.
 	Buckets []*Bucket `xorm:"-" json:"buckets,omitempty" readOnly:"true" doc:"The task's buckets across all views. Only present when requested via the buckets expand option."`
@@ -166,12 +186,18 @@ type Task struct {
 	// endpoint, otherwise they will always be 0. To update them, take a look at the Task Position endpoint.
 	Position float64 `xorm:"-" json:"position" readOnly:"true" doc:"The task's position, saved per view. Only non-zero when the task is fetched through a view endpoint; use the task-position endpoint to change it."`
 
+	Positions []*TaskPosition `xorm:"-" json:"positions,omitempty" readOnly:"true" doc:"The task's stored position in each view of its project. Only present in create and duplicate responses."`
+
 	// Reactions on that task.
 	Reactions ReactionMap `xorm:"-" json:"reactions" readOnly:"true" doc:"Reactions on this task. Only present when requested via the reactions expand option."`
 
 	// The user who initially created the task.
 	CreatedBy   *user.User `xorm:"-" json:"created_by" valid:"-" readOnly:"true" doc:"The user who created this task. Set by the server."`
 	CreatedByID int64      `xorm:"bigint not null" json:"-"` // ID of the user who put that task on the project
+
+	// Null for tasks soft-deleted before this was tracked.
+	DeletedBy   *user.User `xorm:"-" json:"deleted_by,omitempty" readOnly:"true" doc:"The user who moved this task to the trash. Only present on soft-deleted tasks, and absent there for tasks deleted before this was recorded."`
+	DeletedByID int64      `xorm:"bigint null 'deleted_by_id'" json:"-"`
 
 	web.CRUDable    `xorm:"-" json:"-"`
 	web.Permissions `xorm:"-" json:"-"`
@@ -236,6 +262,10 @@ type taskSearchOptions struct {
 	projectIDs         []int64
 	expand             []TaskCollectionExpandable
 	projectViewID      int64
+	// nil means every uid.
+	uids []string
+	// Set: the latest update is stored here instead of loading tasks.
+	lastUpdated *time.Time
 
 	// userProvidedSort distinguishes an explicit sort_by from the id/position
 	// defaults appended later, so relevance ordering only replaces the default sort.
@@ -305,12 +335,30 @@ func getFilterCond(f *taskFilter, includeNulls bool) (cond builder.Cond, err err
 	return
 }
 
-func getTaskIndexFromSearchString(s string) (index int64) {
-	re := regexp.MustCompile("#([0-9]+)")
-	in := re.FindString(s)
+var (
+	taskIndexSearchRegex   = regexp.MustCompile(`#([0-9]+)`)
+	plainNumberSearchRegex = regexp.MustCompile(`^\s*([0-9]+)\s*$`)
+)
 
-	stringIndex := strings.ReplaceAll(in, "#", "")
-	index, _ = strconv.ParseInt(stringIndex, 10, 64)
+func getTaskIndexFromSearchString(s string) (index int64) {
+	match := taskIndexSearchRegex.FindStringSubmatch(s)
+	if match == nil {
+		return getTaskIDFromSearchString(s)
+	}
+
+	index, _ = strconv.ParseInt(match[1], 10, 64)
+	return
+}
+
+// A plain number may be the index shown in the UI or the id in the task URL, so it
+// matches both. "#12" is only ever an index.
+func getTaskIDFromSearchString(s string) (id int64) {
+	match := plainNumberSearchRegex.FindStringSubmatch(s)
+	if match == nil {
+		return 0
+	}
+
+	id, _ = strconv.ParseInt(match[1], 10, 64)
 	return
 }
 
@@ -348,10 +396,14 @@ func getRawTasksForProjects(s *xorm.Session, projects []*Project, a web.Auth, op
 
 	opts.search = strings.TrimSpace(opts.search)
 
-	var dbSearcher taskSearcher = &dbTaskSearcher{
+	dbSearcher := &dbTaskSearcher{
 		s:                   s,
 		a:                   a,
 		hasFavoritesProject: hasFavoritesProject,
+	}
+	if opts.lastUpdated != nil {
+		*opts.lastUpdated, err = dbSearcher.lastUpdated(opts)
+		return nil, 0, 0, err
 	}
 	tasks, totalItems, err = dbSearcher.Search(opts)
 
@@ -377,25 +429,97 @@ func getTasksForProjects(s *xorm.Session, projects []*Project, a web.Auth, opts 
 	return tasks, resultCount, totalItems, err
 }
 
+func taskMemoKey(id int64) string { return "task-" + strconv.FormatInt(id, 10) }
+
+// lockingSession adds a row lock to the next read. xorm rejects FOR UPDATE on SQLite, which serializes writers anyway.
+func lockingSession(s *xorm.Session) *xorm.Session {
+	if dbType := db.Type(); dbType == schemas.MYSQL || dbType == schemas.POSTGRES {
+		return s.ForUpdate()
+	}
+	return s
+}
+
+// Serialize with task movers because Can* checks read the task without a lock.
+func lockTaskForWrite(s *xorm.Session, a web.Auth, taskID int64) (task Task, err error) {
+	task, err = GetTaskSimple(lockingSession(s), &Task{ID: taskID})
+	if err != nil {
+		return Task{}, err
+	}
+	db.Forget(s, taskMemoKey(taskID))
+
+	can, err := (&Project{ID: task.ProjectID}).CanWrite(s, a)
+	if err != nil {
+		return Task{}, err
+	}
+	if !can {
+		return Task{}, ErrGenericForbidden{}
+	}
+	return task, nil
+}
+
+func lockViewsAndTasksForWrite(s *xorm.Session, a web.Auth, taskIDs []int64, projectIDs ...int64) (tasks map[int64]Task, views []*ProjectView, err error) {
+	existing, err := GetTasksSimpleByIDs(s, taskIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	tasks = make(map[int64]Task, len(existing))
+	for _, task := range existing {
+		tasks[task.ID] = *task
+		projectIDs = append(projectIDs, task.ProjectID)
+	}
+	for _, id := range taskIDs {
+		if _, exists := tasks[id]; !exists {
+			return nil, nil, ErrTaskDoesNotExist{ID: id}
+		}
+	}
+
+	views, err = lockProjectViewsForPositionUpdate(s, projectIDs...)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	orderedIDs := slices.Clone(taskIDs)
+	slices.Sort(orderedIDs)
+	for _, id := range slices.Compact(orderedIDs) {
+		task, err := lockTaskForWrite(s, a, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if task.ProjectID != tasks[id].ProjectID {
+			return nil, nil, ErrGenericForbidden{}
+		}
+		tasks[id] = task
+	}
+	return tasks, views, nil
+}
+
 // GetTaskByIDSimple returns a raw task without extra data by the task ID
 func GetTaskByIDSimple(s *xorm.Session, taskID int64) (task Task, err error) {
 	if taskID < 1 {
 		return Task{}, ErrTaskDoesNotExist{taskID}
 	}
 
-	return GetTaskSimple(s, &Task{ID: taskID})
+	return db.Remember(s, taskMemoKey(taskID), func() (Task, error) {
+		return GetTaskSimple(s, &Task{ID: taskID})
+	})
 }
 
 // GetTaskByProjectAndIndex returns a task by its per-project index.
 // Returns ErrTaskDoesNotExist if nothing matches.
 func GetTaskByProjectAndIndex(s *xorm.Session, projectID, index int64) (task Task, err error) {
+	return getTaskByProjectAndIndex(s, projectID, index, false)
+}
+
+func getTaskByProjectAndIndex(s *xorm.Session, projectID, index int64, unscoped bool) (task Task, err error) {
 	if projectID < 1 || index < 1 {
 		return Task{}, ErrTaskDoesNotExist{}
 	}
 
-	has, err := s.
-		Where("project_id = ? AND `index` = ?", projectID, index).
-		Get(&task)
+	q := s.Where("project_id = ? AND `index` = ?", projectID, index)
+	if unscoped {
+		q = q.Unscoped()
+	}
+	has, err := q.Get(&task)
 	if err != nil {
 		return Task{}, err
 	}
@@ -413,7 +537,8 @@ func (t *Task) resolveIDFromProjectAndIndex(s *xorm.Session) error {
 	if t.ID != 0 || t.ProjectID < 1 || t.Index < 1 {
 		return nil
 	}
-	resolved, err := GetTaskByProjectAndIndex(s, t.ProjectID, t.Index)
+	// Unscoped so a trashed task resolves and CanRead can report it as in the trash.
+	resolved, err := getTaskByProjectAndIndex(s, t.ProjectID, t.Index, true)
 	if err != nil {
 		return err
 	}
@@ -585,7 +710,7 @@ func getTaskReminderMap(s *xorm.Session, taskIDs []int64) (taskReminders map[int
 
 func addRelatedTasksToTasks(s *xorm.Session, taskIDs []int64, taskMap map[int64]*Task, a web.Auth) (err error) {
 	relatedTasks := []*TaskRelation{}
-	err = s.In("task_id", taskIDs).Find(&relatedTasks)
+	err = s.In("task_id", taskIDs).OrderBy("id asc").Find(&relatedTasks)
 	if err != nil {
 		return
 	}
@@ -688,7 +813,7 @@ func addBucketsToTasks(s *xorm.Session, a web.Auth, taskIDs []int64, taskMap map
 // This function takes a map with pointers and returns a slice with pointers to tasks
 // It adds more stuff like assignees/labels/etc to a bunch of tasks
 //
-//nolint:gocyclo
+//nolint:gocyclo // over the gocyclo threshold; not split yet
 func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, view *ProjectView, expand []TaskCollectionExpandable) (err error) {
 
 	// No need to iterate over users and stuff if the project doesn't have tasks
@@ -704,6 +829,9 @@ func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, vi
 		taskIDs = append(taskIDs, i.ID)
 		if i.CreatedByID != 0 {
 			userIDs = append(userIDs, i.CreatedByID)
+		}
+		if i.DeletedByID != 0 {
+			userIDs = append(userIDs, i.DeletedByID)
 		}
 		projectIDs = append(projectIDs, i.ProjectID)
 	}
@@ -808,6 +936,9 @@ func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, vi
 		if createdBy, has := users[task.CreatedByID]; has {
 			task.CreatedBy = createdBy
 		}
+		if deletedBy, has := users[task.DeletedByID]; has {
+			task.DeletedBy = deletedBy
+		}
 
 		// Add the reminders
 		task.Reminders = taskReminders[task.ID]
@@ -840,6 +971,19 @@ func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, vi
 
 // checkBucketLimit counts pendingInBatch tasks whose task_buckets rows aren't inserted yet, and returns taskCount even on overflow so callers can tell which task overflows.
 func checkBucketLimit(s *xorm.Session, a web.Auth, t *Task, bucket *Bucket, view *ProjectView, pendingInBatch int64) (taskCount int64, err error) {
+	taskCount, err = countTasksInBucket(s, a, bucket, view)
+	if err != nil {
+		return 0, err
+	}
+
+	if bucket.Limit > 0 && taskCount+pendingInBatch >= bucket.Limit {
+		return taskCount, ErrBucketLimitExceeded{TaskID: t.ID, BucketID: bucket.ID, Limit: bucket.Limit}
+	}
+
+	return
+}
+
+func countTasksInBucket(s *xorm.Session, a web.Auth, bucket *Bucket, view *ProjectView) (taskCount int64, err error) {
 	if view.ProjectID < 0 || (view.Filter != nil && view.Filter.Filter != "") {
 		// For saved filters or views with a filter, the count must be scoped to
 		// this bucket *and* the filter: raw task_buckets rows can include tasks
@@ -866,10 +1010,6 @@ func checkBucketLimit(s *xorm.Session, a web.Auth, t *Task, bucket *Bucket, view
 		}
 	}
 
-	if bucket.Limit > 0 && taskCount+pendingInBatch >= bucket.Limit {
-		return taskCount, ErrBucketLimitExceeded{TaskID: t.ID, BucketID: bucket.ID, Limit: bucket.Limit}
-	}
-
 	return
 }
 
@@ -881,65 +1021,52 @@ func calculateDefaultPosition(entityID int64, position float64) float64 {
 	return position
 }
 
-func calculateNextTaskIndex(s *xorm.Session, projectID int64) (nextIndex int64, err error) {
-	latestTask := &Task{}
-	// Unscoped so an index is never reused while a soft-deleted task still holds it
-	_, err = s.
-		Unscoped().
-		Where("project_id = ?", projectID).
-		OrderBy("`index` desc").
-		Get(latestTask)
-	if err != nil {
-		return 0, err
+func setNewTaskIndexes(s *xorm.Session, projectID int64, tasks []*Task) error {
+	if len(tasks) == 0 {
+		return nil
 	}
 
-	return latestTask.Index + 1, nil
-}
-
-// setNewTaskIndexes keeps preset indexes when free (the migration importer relies on them) and assigns the next free one otherwise.
-func setNewTaskIndexes(s *xorm.Session, projectID int64, tasks []*Task) (err error) {
-	nextIndex, err := calculateNextTaskIndex(s, projectID)
+	reserved := int64(len(tasks))
+	lastIndex, err := reserveTaskIndexes(s, projectID, reserved)
 	if err != nil {
 		return err
 	}
+	previous := lastIndex - reserved
 
-	taken := make(map[int64]bool)
-	presets := make([]int64, 0, len(tasks))
+	// Presets above the old high water mark cannot collide with anything, everything else gets a fresh index.
+	used := make(map[int64]bool, len(tasks))
+	highest := lastIndex
 	for _, t := range tasks {
-		if t.Index != 0 {
-			presets = append(presets, t.Index)
-		}
-	}
-	if len(presets) > 0 {
-		existing := []*Task{}
-		// Unscoped so an index is never reused while a soft-deleted task still holds it
-		err = s.Unscoped().
-			Cols("index").
-			Where("project_id = ?", projectID).
-			In("`index`", presets).
-			Find(&existing)
-		if err != nil {
-			return err
-		}
-		for _, t := range existing {
-			taken[t.Index] = true
-		}
-	}
-
-	for _, t := range tasks {
-		if t.Index != 0 && !taken[t.Index] {
-			taken[t.Index] = true
+		// Bounding imported presets keeps the counter far away from int64 overflow.
+		if t.Index <= previous || t.Index > math.MaxInt32 || used[t.Index] {
+			t.Index = 0
 			continue
 		}
-		for taken[nextIndex] {
-			nextIndex++
+		used[t.Index] = true
+		if t.Index > highest {
+			highest = t.Index
 		}
-		t.Index = nextIndex
-		taken[nextIndex] = true
-		nextIndex++
 	}
 
-	return nil
+	next := previous
+	for _, t := range tasks {
+		if t.Index != 0 {
+			continue
+		}
+		next++
+		for used[next] {
+			next++
+		}
+		t.Index = next
+	}
+
+	if highest > lastIndex {
+		_, err = s.ID(projectID).
+			Cols("last_index").
+			Update(&ProjectTaskCounter{LastIndex: highest})
+	}
+
+	return err
 }
 
 // Create is the implementation to create a project task
@@ -957,17 +1084,77 @@ func setNewTaskIndexes(s *xorm.Session, projectID int64, tasks []*Task) (err err
 // @Failure 500 {object} models.Message "Internal error"
 // @Router /projects/{id}/tasks [put]
 func (t *Task) Create(s *xorm.Session, a web.Auth) (err error) {
+	if err := validateTaskLimits(t, nil); err != nil {
+		return err
+	}
+	t.clearUnstoredRelations()
 	return createTask(s, t, a, true, true)
 }
 
+// Create never stores these; clear them so the response doesn't echo them.
+func (t *Task) clearUnstoredRelations() {
+	t.Labels = nil
+	t.RelatedTasks = nil
+	t.Attachments = nil
+	t.Comments = nil
+	t.Reactions = nil
+}
+
 func createTask(s *xorm.Session, t *Task, a web.Auth, updateAssignees bool, setBucket bool) (err error) {
-	err = createTasks(s, t.ProjectID, []*Task{t}, a, updateAssignees, setBucket)
-	// Single-create callers expect the raw error type, not the batch wrapper.
+	return unwrapBulkCreateError(createTasks(s, t.ProjectID, []*Task{t}, a, updateAssignees, setBucket, false))
+}
+
+// CreateTasksForImport preserves preset indexes across the whole imported batch.
+func CreateTasksForImport(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth) error {
+	return unwrapBulkCreateError(createTasks(s, projectID, tasks, a, true, true, true))
+}
+
+// unwrapBulkCreateError returns the raw error type callers of a single logical create expect, not the batch wrapper.
+func unwrapBulkCreateError(err error) error {
 	var berr ErrInvalidTaskInBulkCreation
 	if errors.As(err, &berr) {
 		return berr.Err
 	}
 	return err
+}
+
+// A foreign bucket answers ErrBucketDoesNotExist so its existence isn't disclosed.
+func getBucketInProject(s *xorm.Session, bucketID, projectID int64) (*Bucket, *ProjectView, error) {
+	bucket, err := getBucketByID(s, bucketID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	view, err := GetProjectViewByID(s, bucket.ProjectViewID)
+	if err != nil {
+		// Deleted views leave orphaned buckets behind; reporting the missing view would disclose they exist.
+		if IsErrProjectViewDoesNotExist(err) {
+			return nil, nil, ErrBucketDoesNotExist{BucketID: bucketID}
+		}
+		return nil, nil, err
+	}
+	if view.ProjectID != projectID {
+		return nil, nil, ErrBucketDoesNotExist{BucketID: bucketID}
+	}
+	return bucket, view, nil
+}
+
+// The members are not stored in the bucket yet; on overflow it returns the index of the first one that no longer fits.
+func checkBatchBucketLimit(s *xorm.Session, a web.Auth, bucket *Bucket, view *ProjectView, members []*Task) (overflowing int, err error) {
+	if len(members) == 0 {
+		return 0, nil
+	}
+	existing, err := checkBucketLimit(s, a, members[0], bucket, view, int64(len(members))-1)
+	if err != nil {
+		var limitErr ErrBucketLimitExceeded
+		if errors.As(err, &limitErr) {
+			// Name the first member which no longer fits, not the batch's first one.
+			overflowing = max(min(int(bucket.Limit-existing), len(members)-1), 0)
+			limitErr.TaskID = members[overflowing].ID
+			return overflowing, limitErr
+		}
+	}
+	return 0, err
 }
 
 // resolveProvidedBuckets maps task id → explicitly requested bucket, checking each bucket's limit once with the batch's own members added since their rows are inserted later.
@@ -987,31 +1174,20 @@ func resolveProvidedBuckets(s *xorm.Session, a web.Auth, projectID int64, tasks 
 
 	buckets := make(map[int64]*Bucket, len(bucketOrder))
 	for _, bucketID := range bucketOrder {
-		bucket, err := getBucketByID(s, bucketID)
+		bucket, view, err := getBucketInProject(s, bucketID, projectID)
 		if err != nil {
 			return nil, err
-		}
-
-		view, err := GetProjectViewByID(s, bucket.ProjectViewID)
-		if err != nil {
-			// Deleted views leave orphaned buckets behind; reporting the missing view would disclose they exist.
-			if IsErrProjectViewDoesNotExist(err) {
-				return nil, ErrBucketDoesNotExist{BucketID: bucketID}
-			}
-			return nil, err
-		}
-		if view.ProjectID != projectID {
-			return nil, ErrBucketDoesNotExist{BucketID: bucketID}
 		}
 
 		members := batches[bucketID]
-		existing, err := checkBucketLimit(s, a, tasks[members[0]], bucket, view, int64(len(members))-1)
+		memberTasks := make([]*Task, 0, len(members))
+		for _, i := range members {
+			memberTasks = append(memberTasks, tasks[i])
+		}
+		overflowing, err := checkBatchBucketLimit(s, a, bucket, view, memberTasks)
 		if err != nil {
 			var limitErr ErrBucketLimitExceeded
 			if errors.As(err, &limitErr) {
-				// Name the first member which no longer fits, not the batch's first one.
-				overflowing := max(min(int(bucket.Limit-existing), len(members)-1), 0)
-				limitErr.TaskID = tasks[members[overflowing]].ID
 				return nil, ErrInvalidTaskInBulkCreation{Index: members[overflowing], Err: limitErr}
 			}
 			return nil, err
@@ -1030,7 +1206,15 @@ func resolveProvidedBuckets(s *xorm.Session, a web.Auth, projectID int64, tasks 
 }
 
 // createTasks inserts row by row because multi-row inserts don't reliably return autoincrement ids on all supported databases.
-func createTasks(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth, updateAssignees bool, setBucket bool) (err error) {
+func createTasks(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth, updateAssignees bool, setBucket, preserveIndexes bool) (err error) {
+	views, err := lockProjectViewsForPositionUpdate(s, projectID)
+	if err != nil {
+		return err
+	}
+	return createTasksInViews(s, projectID, tasks, a, updateAssignees, setBucket, preserveIndexes, views)
+}
+
+func createTasksInViews(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth, updateAssignees bool, setBucket, preserveIndexes bool, views []*ProjectView) (err error) {
 	if len(tasks) == 0 {
 		return nil
 	}
@@ -1043,6 +1227,9 @@ func createTasks(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth, up
 
 		t.ProjectID = projectID
 		t.ID = 0
+		if !preserveIndexes {
+			t.Index = 0
+		}
 	}
 
 	// Check if the project exists
@@ -1082,35 +1269,9 @@ func createTasks(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth, up
 		return err
 	}
 
-	positions, taskBuckets, err := setTasksInBucketInViews(s, tasks, a, setBucket, taskProvidedBucket)
+	err = placeTasksInViews(s, a, views, tasks, setBucket, taskProvidedBucket)
 	if err != nil {
 		return err
-	}
-
-	if len(positions) > 0 {
-		positions, err = filterNewTaskPositions(s, positions)
-		if err != nil {
-			return err
-		}
-	}
-
-	if len(positions) > 0 {
-		err = bulkInsertTaskPositions(s, positions, false)
-		if err != nil {
-			return
-		}
-
-		err = resolvePositionConflictsAfterInsert(s, positions)
-		if err != nil {
-			return
-		}
-	}
-
-	if len(taskBuckets) > 0 {
-		_, err = s.Insert(&taskBuckets)
-		if err != nil {
-			return
-		}
 	}
 
 	// Link shares can't have subscriptions
@@ -1160,16 +1321,49 @@ func createTasks(s *xorm.Session, projectID int64, tasks []*Task, a web.Auth, up
 	return
 }
 
-func setTasksInBucketInViews(s *xorm.Session, tasks []*Task, a web.Auth, setBucket bool, providedBuckets map[int64]*Bucket) ([]*TaskPosition, []*TaskBucket, error) {
+func placeTasksInViews(s *xorm.Session, a web.Auth, views []*ProjectView, tasks []*Task, setBucket bool, providedBuckets map[int64]*Bucket) error {
+	positions, taskBuckets, err := setTasksInBucketInViews(s, views, tasks, a, setBucket, providedBuckets)
+	if err != nil {
+		return err
+	}
+
+	if len(positions) > 0 {
+		positions, err = filterNewTaskPositions(s, positions)
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(positions) > 0 {
+		err = bulkInsertTaskPositions(s, positions, false)
+		if err != nil {
+			return err
+		}
+
+		err = resolvePositionConflictsAfterInsert(s, positions)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Keep statements well below the parameter limits of all supported databases.
+	const taskBucketBatchSize = 100
+	for chunk := range slices.Chunk(taskBuckets, taskBucketBatchSize) {
+		_, err = s.Insert(chunk)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func setTasksInBucketInViews(s *xorm.Session, views []*ProjectView, tasks []*Task, a web.Auth, setBucket bool, providedBuckets map[int64]*Bucket) ([]*TaskPosition, []*TaskBucket, error) {
 	if len(tasks) == 0 {
 		return nil, nil, nil
 	}
 
-	views, err := getViewsForProject(s, tasks[0].ProjectID)
-	if err != nil {
-		return nil, nil, err
-	}
-
+	var err error
 	taskBuckets := []*TaskBucket{}
 
 	defaultBucketIDs := make(map[int64]int64)
@@ -1270,14 +1464,17 @@ func (t *Task) Update(s *xorm.Session, a web.Auth) (err error) {
 	return t.updateSingleTask(s, a, nil)
 }
 
-//nolint:gocyclo
-func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (err error) {
-
-	// Check if the task exists and get the old values
-	ot, err := GetTaskByIDSimple(s, t.ID)
+func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) error {
+	tasks, err := updateTasks(s, a, t, []int64{t.ID}, fields, nil, false)
 	if err != nil {
-		return
+		return err
 	}
+	*t = *tasks[0]
+	return nil
+}
+
+//nolint:gocyclo,gocognit,funlen // over the thresholds; not split yet
+func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []string, ot Task, lockedViews []*ProjectView, landing *Bucket) (err error) {
 
 	if t.ProjectID == 0 {
 		t.ProjectID = ot.ProjectID
@@ -1291,11 +1488,6 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 
 	// Old task has the stored reminders
 	ot.Reminders = reminders
-
-	// Update the assignees
-	if err := ot.updateTaskAssignees(s, t.Assignees, a); err != nil {
-		return err
-	}
 
 	// All columns to update in a separate variable to be able to add to them
 	colsToUpdate := []string{
@@ -1322,12 +1514,20 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 		for _, c := range colsToUpdate {
 			allowed[c] = true
 		}
+		// Not task columns; written separately below.
+		relationFields := map[string]bool{
+			"assignees":   true,
+			"reminders":   true,
+			"is_favorite": true,
+		}
 		cols := []string{}
 		for _, f := range fields {
-			if !allowed[f] {
+			if !allowed[f] && !relationFields[f] {
 				return ErrInvalidTaskColumn{Column: f}
 			}
-			cols = append(cols, f)
+			if !relationFields[f] {
+				cols = append(cols, f)
+			}
 			fieldSet[f] = true
 		}
 		colsToUpdate = cols
@@ -1375,6 +1575,19 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 		if !fieldSet["cover_image_attachment_id"] {
 			t.CoverImageAttachmentID = ot.CoverImageAttachmentID
 		}
+		if !fieldSet["reminders"] {
+			t.Reminders = ot.Reminders
+		}
+	}
+
+	if err := validateTaskLimits(t, &ot); err != nil {
+		return err
+	}
+
+	if len(fields) == 0 || fieldSet["assignees"] {
+		if err := ot.updateTaskAssignees(s, t.Assignees, a); err != nil {
+			return err
+		}
 	}
 
 	if err := validateRepeatAfter(t.RepeatAfter); err != nil {
@@ -1383,7 +1596,26 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 
 	// If the task is being moved between projects, make sure to move the bucket + index as well
 	if t.ProjectID != 0 && ot.ProjectID != t.ProjectID {
-		t.Index, err = calculateNextTaskIndex(s, t.ProjectID)
+		// Another task may already hold this retired address; the latest holder wins.
+		alias := &TaskIndexAlias{ProjectID: ot.ProjectID, Index: ot.Index}
+		has, err := s.Get(alias)
+		if err != nil {
+			return err
+		}
+		switch {
+		case !has:
+			_, err = s.Insert(&TaskIndexAlias{ProjectID: ot.ProjectID, Index: ot.Index, TaskID: ot.ID})
+		case alias.TaskID != ot.ID:
+			_, err = s.Where("project_id = ? AND `index` = ?", ot.ProjectID, ot.Index).
+				Cols("task_id").
+				Update(&TaskIndexAlias{TaskID: ot.ID})
+		}
+		if err != nil {
+			return err
+		}
+
+		t.Index = 0
+		err = setNewTaskIndexes(s, t.ProjectID, []*Task{t})
 		if err != nil {
 			return err
 		}
@@ -1393,12 +1625,10 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 
 	views := []*ProjectView{}
 	if t.Done != ot.Done || t.ProjectID != ot.ProjectID {
-		err = s.
-			Where("project_id = ? AND view_kind = ? AND bucket_configuration_mode = ?",
-				t.ProjectID, ProjectViewKindKanban, BucketConfigurationModeManual).
-			Find(&views)
-		if err != nil {
-			return
+		for _, view := range lockedViews {
+			if view.ProjectID == t.ProjectID && view.ViewKind == ProjectViewKindKanban && view.BucketConfigurationMode == BucketConfigurationModeManual {
+				views = append(views, view)
+			}
 		}
 	}
 
@@ -1413,35 +1643,9 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 			return err
 		}
 
-		for _, view := range views {
-			var bucketID = view.DoneBucketID
-			if bucketID == 0 || !t.Done {
-				bucketID, err = getDefaultBucketID(s, view)
-				if err != nil {
-					return err
-				}
-			}
-
-			tb := &TaskBucket{
-				BucketID:      bucketID,
-				TaskID:        t.ID,
-				ProjectViewID: view.ID,
-				ProjectID:     t.ProjectID,
-			}
-			err = updateTaskBucket(s, a, tb)
-			if err != nil {
-				return err
-			}
-
-			tp, err := calculateNewPositionForTask(s, a, t, view)
-			if err != nil {
-				return err
-			}
-
-			err = updateTaskPosition(s, a, tp)
-			if err != nil {
-				return err
-			}
+		err = t.placeMovedTaskInViews(s, a, ot.Done, views, landing)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -1493,6 +1697,8 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 	if err := ot.updateReminders(s, t); err != nil {
 		return err
 	}
+	// Stored (deduped, sorted) set, so the ETag matches a read.
+	t.Reminders = ot.Reminders
 
 	// If a task attachment is being set as cover image, check if the attachment actually belongs to the task
 	if t.CoverImageAttachmentID != 0 {
@@ -1514,6 +1720,9 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 	wasFavorite, err := isFavorite(s, t.ID, a, FavoriteKindTask)
 	if err != nil {
 		return
+	}
+	if len(fields) > 0 && !fieldSet["is_favorite"] {
+		t.IsFavorite = wasFavorite
 	}
 	if t.IsFavorite && !wasFavorite {
 		if err := addToFavorites(s, t.ID, a, FavoriteKindTask); err != nil {
@@ -1547,11 +1756,12 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 	// For whatever reason, xorm dont detect if done is updated, so we need to update this every time by hand
 	// Which is why we merge the actual task struct with the one we got from the db
 	// The user struct overrides values in the actual one.
+	// Must happen before the merge, ot is what gets saved.
+	t.HexColor = utils.NormalizeHex(t.HexColor)
+
 	if err := mergo.Merge(&ot, t, mergo.WithOverride); err != nil {
 		return err
 	}
-
-	t.HexColor = utils.NormalizeHex(t.HexColor)
 
 	//////
 	// Mergo does ignore nil values. Because of that, we need to check all parameters and set the updated to
@@ -1631,16 +1841,178 @@ func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) (e
 	return updateProjectLastUpdated(s, &Project{ID: t.ProjectID})
 }
 
+func (t *Task) placeMovedTaskInViews(s *xorm.Session, a web.Auth, wasDone bool, views []*ProjectView, landing *Bucket) error {
+	for _, view := range views {
+		bucketID, err := movedTaskBucketID(s, view, t, landing)
+		if err != nil {
+			return err
+		}
+		chosen := landing != nil && landing.ProjectViewID == view.ID
+
+		tb := &TaskBucket{
+			BucketID:      bucketID,
+			TaskID:        t.ID,
+			ProjectViewID: view.ID,
+			ProjectID:     t.ProjectID,
+		}
+		err = updateTaskBucket(s, a, tb)
+		if err != nil {
+			return err
+		}
+
+		if chosen {
+			// updateTaskBucket may have re-routed the task, e.g. a repeating task off the done bucket.
+			t.BucketID = tb.BucketID
+		}
+
+		tp, err := calculateNewPositionForTask(s, a, t, view)
+		if err != nil {
+			return err
+		}
+
+		err = updateTaskPosition(s, a, tp)
+		if err != nil {
+			return err
+		}
+
+		// Landing in the done bucket marks the task done (or reschedules a repeating one) in the stored row; the final write must not undo that.
+		if chosen && !wasDone && tb.Task != nil && landing.ID == view.DoneBucketID {
+			t.Done = tb.Task.Done
+			t.DoneAt = tb.Task.DoneAt
+			t.DueDate = tb.Task.DueDate
+			t.StartDate = tb.Task.StartDate
+			t.EndDate = tb.Task.EndDate
+			t.Description = tb.Task.Description
+		}
+	}
+	return nil
+}
+
+func movedTaskBucketID(s *xorm.Session, view *ProjectView, t *Task, landing *Bucket) (int64, error) {
+	if t.Done && view.DoneBucketID != 0 {
+		return view.DoneBucketID, nil
+	}
+	if landing != nil && landing.ProjectViewID == view.ID {
+		return landing.ID, nil
+	}
+	return getDefaultBucketID(s, view)
+}
+
+// Runs once per request before any write, so a bad bucket or a limit overrun changes nothing.
+func resolveLandingBucket(s *xorm.Session, a web.Auth, values *Task, fields []string, ids []int64, existing map[int64]Task, chooseBucket bool) (*Bucket, error) {
+	if !chooseBucket || values.BucketID == 0 || values.ProjectID == 0 || !slices.Contains(fields, "bucket_id") || !slices.Contains(fields, "project_id") {
+		return nil, nil
+	}
+
+	moving := make([]Task, 0, len(ids))
+	for _, id := range ids {
+		if existing[id].ProjectID != values.ProjectID {
+			moving = append(moving, existing[id])
+		}
+	}
+	if len(moving) == 0 {
+		return nil, nil
+	}
+
+	bucket, view, err := getBucketInProject(s, values.BucketID, values.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if view.ViewKind != ProjectViewKindKanban || view.BucketConfigurationMode != BucketConfigurationModeManual {
+		return nil, ErrBucketNotInManualKanbanView{BucketID: bucket.ID, ProjectViewID: view.ID}
+	}
+
+	doneNamed := slices.Contains(fields, "done")
+	entering := make([]*Task, 0, len(moving))
+	for i := range moving {
+		task := moving[i]
+		if doneNamed {
+			task.Done = values.Done
+		}
+		diverted := task.Done && view.DoneBucketID != 0 && view.DoneBucketID != bucket.ID
+		rerouted := !task.Done && task.isRepeating() && view.DoneBucketID == bucket.ID
+		if !diverted && !rerouted {
+			entering = append(entering, &task)
+		}
+	}
+	if _, err := checkBatchBucketLimit(s, a, bucket, view, entering); err != nil {
+		return nil, err
+	}
+	return bucket, nil
+}
+
 // updateTasks updates multiple tasks with the same payload.
 // If fields is nil, it updates the default set of columns.
-func updateTasks(s *xorm.Session, a web.Auth, t *Task, ids []int64, fields []string) (tasks []*Task, err error) {
+func updateTasks(s *xorm.Session, a web.Auth, t *Task, ids []int64, fields []string, labelChanges *BulkTaskLabelChanges, chooseBucket bool) (tasks []*Task, err error) {
+	seen := make(map[int64]struct{}, len(ids))
+	uniqueIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	ids = uniqueIDs
+
+	existing, views, err := lockViewsAndTasksForWrite(s, a, ids, t.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+
+	landing, err := resolveLandingBucket(s, a, t, fields, ids, existing, chooseBucket)
+	if err != nil {
+		return nil, err
+	}
+
+	if labelChanges != nil {
+		changed, err := labelChanges.apply(s, a, ids)
+		if err != nil {
+			return nil, err
+		}
+		if len(fields) == 0 {
+			return finishBulkLabelUpdate(s, a, ids, existing, changed)
+		}
+	}
+
 	for _, id := range ids {
 		nt := clone.Clone(t)
 		nt.ID = id
-		if err := nt.updateSingleTask(s, a, fields); err != nil {
+		if err := nt.updateSingleTaskInViews(s, a, fields, existing[id], views, landing); err != nil {
 			return []*Task{}, err
 		}
 		tasks = append(tasks, nt)
+	}
+
+	if labelChanges != nil {
+		taskMap := make(map[int64]*Task, len(tasks))
+		for _, task := range tasks {
+			task.Labels = []*Label{}
+			taskMap[task.ID] = task
+		}
+		if err := addLabelsToTasks(s, ids, taskMap); err != nil {
+			return nil, err
+		}
+	}
+
+	if t.BucketID == 0 {
+		return tasks, nil
+	}
+	// Updates don't move tasks; report the stored bucket in the sent bucket's view.
+	stored := []*TaskBucket{}
+	err = s.Where(builder.And(
+		builder.In("task_id", ids),
+		builder.In("project_view_id", builder.Select("project_view_id").From("buckets").Where(builder.Eq{"id": t.BucketID})),
+	)).Find(&stored)
+	if err != nil {
+		return nil, err
+	}
+	bucketByTask := make(map[int64]int64, len(stored))
+	for _, tb := range stored {
+		bucketByTask[tb.TaskID] = tb.BucketID
+	}
+	for _, task := range tasks {
+		task.BucketID = bucketByTask[task.ID]
 	}
 	return tasks, nil
 }
@@ -1737,7 +2109,12 @@ func (t *Task) moveTaskToDefaultBuckets(s *xorm.Session, a web.Auth, views []*Pr
 }
 
 func addOneMonthToDate(d time.Time) time.Time {
-	return time.Date(d.Year(), d.Month()+1, d.Day(), d.Hour(), d.Minute(), d.Second(), d.Nanosecond(), config.GetTimeZone())
+	// Clamp, otherwise time.Date rolls Feb 31 into March.
+	day := d.Day()
+	if lastDay := time.Date(d.Year(), d.Month()+2, 0, 0, 0, 0, 0, time.UTC).Day(); day > lastDay {
+		day = lastDay
+	}
+	return time.Date(d.Year(), d.Month()+1, day, d.Hour(), d.Minute(), d.Second(), d.Nanosecond(), config.GetTimeZone())
 }
 
 // addRepeatIntervalToTime advances t by whole multiples of duration until
@@ -2055,6 +2432,16 @@ func updateTaskLastUpdated(s *xorm.Session, task *Task) error {
 	return err
 }
 
+// touchTaskAndProject bumps both so the CalDAV ctag advances on sub-entity changes.
+// It must run in the caller's transaction: an async write after commit makes the
+// next request's read-then-write fail with SQLITE_BUSY_SNAPSHOT on SQLite (#4512).
+func touchTaskAndProject(s *xorm.Session, task *Task) error {
+	if err := updateTaskLastUpdated(s, task); err != nil {
+		return err
+	}
+	return updateProjectLastUpdated(s, &Project{ID: task.ProjectID})
+}
+
 // Delete implements the delete method for a task
 // @Summary Delete a task
 // @Description Deletes a task from a project. This does not mean "mark it done".
@@ -2068,6 +2455,9 @@ func updateTaskLastUpdated(s *xorm.Session, task *Task) error {
 // @Failure 500 {object} models.Message "Internal error"
 // @Router /tasks/{id} [delete]
 func (t *Task) Delete(s *xorm.Session, a web.Auth) (err error) {
+	if _, _, err = lockViewsAndTasksForWrite(s, a, []int64{t.ID}); err != nil {
+		return err
+	}
 
 	// duplicate the task for the event
 	fullTask := &Task{ID: t.ID}
@@ -2075,11 +2465,15 @@ func (t *Task) Delete(s *xorm.Session, a web.Auth) (err error) {
 	if err != nil {
 		return err
 	}
+	// The event reaches every subscriber and webhook, not only the doer.
+	fullTask.RelatedTasks = make(RelatedTaskMap)
+	fullTask.IsFavorite = false
+	fullTask.Subscription = nil
 
 	// Bucket and position rows are removed right away because bucket counts
-	// don't join the tasks table and would leak soft-deleted tasks; the heal
-	// routines re-create them on restore. All other related data is kept until
-	// the cleanup cron permanently deletes the task.
+	// don't join the tasks table and would leak soft-deleted tasks; Restore
+	// places the task again. All other related data is kept until the cleanup
+	// cron permanently deletes the task.
 	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskPosition{})
 	if err != nil {
 		return
@@ -2088,6 +2482,17 @@ func (t *Task) Delete(s *xorm.Session, a web.Auth) (err error) {
 	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskBucket{})
 	if err != nil {
 		return
+	}
+
+	doer := doerFromAuth(s, a)
+
+	if err = stopRunningTimersOnTrashedTask(s, t.ID, doer); err != nil {
+		return err
+	}
+
+	_, err = s.ID(t.ID).Cols("deleted_by_id").NoAutoTime().Update(&Task{DeletedByID: doer.ID})
+	if err != nil {
+		return err
 	}
 
 	// The deleted tag on Task.DeletedAt turns this into an update setting
@@ -2100,7 +2505,7 @@ func (t *Task) Delete(s *xorm.Session, a web.Auth) (err error) {
 
 	events.DispatchOnCommit(s, &TaskDeletedEvent{
 		Task: fullTask,
-		Doer: doerFromAuth(s, a),
+		Doer: doer,
 	})
 
 	// fullTask, not t: the receiver only has the id from the route param
@@ -2130,25 +2535,28 @@ func hardDeleteTask(s *xorm.Session, t *Task) (err error) {
 		return
 	}
 
-	// Not attachment.Delete: it resolves the (now soft-deleted) task and
-	// dispatches per-attachment events.
-	attachments, err := getTaskAttachmentsByTaskIDs(s, []int64{t.ID})
-	if err != nil {
+	// Not TaskAttachment.Delete: it resolves the soft-deleted task and dispatches per-attachment events.
+	var fileIDs []int64
+	if err = s.Table("task_attachments").Where("task_id = ?", t.ID).Distinct("file_id").Asc("file_id").Find(&fileIDs); err != nil {
 		return err
 	}
-	for _, attachment := range attachments {
-		if attachment.File == nil {
-			continue
-		}
-		err = attachment.File.Delete(s)
-		if err != nil && !files.IsErrFileDoesNotExist(err) {
+	lockedFiles := make([]*files.File, 0, len(fileIDs))
+	for _, fileID := range fileIDs {
+		var file *files.File
+		if file, err = lockAttachmentFile(s, fileID); err != nil {
 			return err
 		}
+		if file != nil {
+			lockedFiles = append(lockedFiles, file)
+		}
 	}
-
-	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskAttachment{})
-	if err != nil {
+	if _, err = s.Where("task_id = ?", t.ID).Delete(&TaskAttachment{}); err != nil {
 		return err
+	}
+	for _, file := range lockedFiles {
+		if err = deleteFileIfUnreferenced(s, file); err != nil {
+			return err
+		}
 	}
 
 	commentIDs := []int64{}
@@ -2170,6 +2578,11 @@ func hardDeleteTask(s *xorm.Session, t *Task) (err error) {
 
 	// Delete all comments
 	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskComment{})
+	if err != nil {
+		return
+	}
+
+	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskReference{})
 	if err != nil {
 		return
 	}
@@ -2204,6 +2617,22 @@ func hardDeleteTask(s *xorm.Session, t *Task) (err error) {
 	}
 
 	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskBucket{})
+	if err != nil {
+		return
+	}
+
+	_, err = s.Where("task_id = ?", t.ID).Delete(&TaskIndexAlias{})
+	if err != nil {
+		return
+	}
+
+	// Tracked time outlives the task
+	_, err = s.Table("time_entries").
+		Where("task_id = ?", t.ID).
+		Update(map[string]any{
+			"task_id":    0,
+			"project_id": t.ProjectID,
+		})
 	if err != nil {
 		return
 	}

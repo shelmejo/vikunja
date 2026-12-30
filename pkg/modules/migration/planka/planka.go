@@ -39,11 +39,6 @@ func (m *Migrator) Name() string {
 	return "planka"
 }
 
-// AuthURL is empty: Planka has no OAuth flow, credentials are passed with the migrate request.
-func (m *Migrator) AuthURL() string {
-	return ""
-}
-
 // validate checks the request payload without talking to Planka.
 func (m *Migrator) validate() error {
 	if m.URL == "" || (m.Token == "" && (m.Username == "" || m.Password == "")) {
@@ -53,8 +48,8 @@ func (m *Migrator) validate() error {
 }
 
 // CheckCredentials logs in to Planka and out again. Used to fail fast before the async migration is queued.
-func (m *Migrator) CheckCredentials() error {
-	ctx, cancel := context.WithTimeout(context.Background(), credentialCheckTimeout)
+func (m *Migrator) CheckCredentials(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, credentialCheckTimeout)
 	defer cancel()
 
 	c, err := m.connect(ctx)

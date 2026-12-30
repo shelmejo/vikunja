@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"code.vikunja.io/api/pkg/config"
@@ -99,8 +100,7 @@ func TestHumaAuthPublic(t *testing.T) {
 	})
 }
 
-// TestHumaRegisterDisabled proves the registration endpoint 404s when
-// registration is disabled, mirroring v1.
+// Public registration remains unavailable without an invitation.
 func TestHumaRegisterDisabled(t *testing.T) {
 	config.ServiceEnableRegistration.Set(false)
 	defer config.ServiceEnableRegistration.Set(true)
@@ -159,6 +159,7 @@ func TestHumaTokenMeta(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodGet, "/api/v2/token/test", "", userToken, "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), `"message":"ok"`)
+		assert.NotContains(t, rec.Body.String(), `"permissions"`)
 	})
 	t.Run("token check (POST) returns 200, not 418", func(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodPost, "/api/v2/token/test", "", userToken, "")
@@ -173,6 +174,11 @@ func TestHumaTokenMeta(t *testing.T) {
 		rec := apiTokenReq(e, http.MethodGet, "/api/v2/token/test", "tk_2eef46f40ebab3304919ab2e7e39993f75f29d2e", "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), `"message":"ok"`)
+		var body struct {
+			Permissions models.APIPermissions `json:"permissions"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, models.APIPermissions{"tasks": {"read_all", "update"}}, body.Permissions)
 	})
 	t.Run("routes lists token routes", func(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodGet, "/api/v2/routes", "", userToken, "")
@@ -233,7 +239,7 @@ func TestHumaOAuth(t *testing.T) {
 		challenge := pkceChallenge(verifier)
 		code := authorizeV2(t, e, challenge, "xyz")
 
-		body, _ := json.Marshal(map[string]string{ //nolint:errchkjson
+		body, _ := json.Marshal(map[string]string{ //nolint:errchkjson // marshalling a map[string]string cannot fail
 			"grant_type":    "authorization_code",
 			"code":          code,
 			"client_id":     "vikunja",
@@ -276,6 +282,12 @@ func TestHumaOAuth(t *testing.T) {
 		form := url.Values{"grant_type": {"password"}, "client_id": {"vikunja"}}
 		rec := humaRequest(t, e, http.MethodPost, "/api/v2/oauth/token", form.Encode(), "", "application/x-www-form-urlencoded")
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("oversized form body", func(t *testing.T) {
+		form := url.Values{"grant_type": {"authorization_code"}, "code": {strings.Repeat("a", 64<<10)}}
+		rec := humaRequest(t, e, http.MethodPost, "/api/v2/oauth/token", form.Encode(), "", "application/x-www-form-urlencoded")
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
 	})
 }
 

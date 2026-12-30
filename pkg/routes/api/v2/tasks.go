@@ -18,10 +18,14 @@ package apiv2
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"strconv"
 
 	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/modules/humabridge"
+	"code.vikunja.io/api/pkg/web"
 	"code.vikunja.io/api/pkg/web/handler"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -61,17 +65,33 @@ func RegisterTaskRoutes(api huma.API) {
 		Summary:     "Get a task",
 		Description: "Returns a single task by its numeric id. Sends an ETag; pass it as If-None-Match on a later read to get a 304 Not Modified. " + expandDoc,
 		Method:      "GET",
-		Path:        "/tasks/{projecttask}",
+		Path:        "/tasks/{task}",
 		Tags:        tags,
 	}, tasksRead)
 
 	Register(api, huma.Operation{
 		OperationID: "tasks-read-by-index",
 		Summary:     "Get a task by its project index",
-		Description: "Returns a single task addressed by its per-project index. The {project} segment accepts either a numeric project id or a textual project identifier (e.g. \"PROJ\"); a value made solely of digits is always treated as an id. " + expandDoc,
+		Description: "Returns a single task addressed by its per-project index. Historical addresses redirect. The {project} segment accepts either a numeric project id or a textual project identifier (e.g. \"PROJ\"); a value made solely of digits is always treated as an id. " + expandDoc,
 		Method:      "GET",
 		Path:        "/projects/{project}/tasks/by-index/{index}",
 		Tags:        tags,
+		Responses: map[string]*huma.Response{
+			"default": defaultErrorResponse(api),
+			"307": {
+				Description: "Historical address; Location holds the task's current one.",
+				Headers: map[string]*huma.Param{
+					"Location": {
+						Description: "Current v2 by-index address, query string preserved.",
+						Schema:      &huma.Schema{Type: huma.TypeString, Format: "uri-reference"},
+					},
+					"Cache-Control": {
+						Description: "no-store",
+						Schema:      &huma.Schema{Type: huma.TypeString},
+					},
+				},
+			},
+		},
 	}, tasksReadByIndex)
 
 	Register(api, huma.Operation{
@@ -88,16 +108,16 @@ func RegisterTaskRoutes(api huma.API) {
 		Summary:     "Update a task",
 		Description: "Replaces all of a task's fields; requires write access. Setting project_id to a different project moves the task and also requires write access to the target project. Use PATCH for a partial update.",
 		Method:      "PUT",
-		Path:        "/tasks/{projecttask}",
+		Path:        "/tasks/{task}",
 		Tags:        tags,
 	}, tasksUpdate)
 
 	Register(api, huma.Operation{
 		OperationID: "tasks-delete",
 		Summary:     "Delete a task",
-		Description: "Deletes a task. Requires write access to its project.",
+		Description: "Moves a task to the trash. Requires write access to its project. Trashed tasks can be restored for 30 days before they are deleted permanently.",
 		Method:      "DELETE",
-		Path:        "/tasks/{projecttask}",
+		Path:        "/tasks/{task}",
 		Tags:        tags,
 	}, tasksDelete)
 }
@@ -110,7 +130,7 @@ type taskReadOneBody struct {
 }
 
 func tasksRead(ctx context.Context, in *struct {
-	ID     int64    `path:"projecttask" doc:"The numeric id of the task."`
+	ID     int64    `path:"task" doc:"The numeric id of the task."`
 	Expand []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread" doc:"Embed extra data per task. Repeatable."`
 	Format string   `query:"format" enum:"html,markdown" doc:"How rich-text fields are exchanged. See the API description."`
 	conditional.Params
@@ -130,7 +150,15 @@ func tasksRead(ctx context.Context, in *struct {
 	}
 	body := &taskReadOneBody{Task: *task, MaxPermission: models.Permission(maxPermission)}
 	convertTasksToMarkdown(ctx, &body.Task)
-	return conditionalReadResponse(&in.Params, body, task.Updated, maxPermission)
+	return conditionalReadResponse(&in.Params, body, task.Updated)
+}
+
+type taskReadByIndexResponse struct {
+	Status       int
+	ETag         string  `header:"ETag"`
+	Location     *string `header:"Location" hidden:"true"`
+	CacheControl *string `header:"Cache-Control" hidden:"true"`
+	Body         *taskReadOneBody
 }
 
 func tasksReadByIndex(ctx context.Context, in *struct {
@@ -139,7 +167,7 @@ func tasksReadByIndex(ctx context.Context, in *struct {
 	Expand  []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread" doc:"Embed extra data per task. Repeatable."`
 	Format  string   `query:"format" enum:"html,markdown" doc:"How rich-text fields are exchanged. See the API description."`
 	conditional.Params
-}) (*singleReadBody[taskReadOneBody], error) {
+}) (*taskReadByIndexResponse, error) {
 	a, err := authFromCtx(ctx)
 	if err != nil {
 		return nil, err
@@ -148,21 +176,70 @@ func tasksReadByIndex(ctx context.Context, in *struct {
 	if err != nil {
 		return nil, translateDomainError(err)
 	}
-	projectID, err := resolveProjectIdentifier(in.Project)
+	projectID, err := resolveProjectIdentifier(a, in.Project)
 	if err != nil {
 		return nil, err
 	}
 
-	// ID 0 + ProjectID + Index makes the model resolve the id from the
-	// (project, index) pair in both CanRead and ReadOne.
 	task := &models.Task{ProjectID: projectID, Index: in.Index, Expand: expand}
 	maxPermission, err := handler.DoReadOne(ctx, task, a)
+	if err == nil {
+		body := &taskReadOneBody{Task: *task, MaxPermission: models.Permission(maxPermission)}
+		convertTasksToMarkdown(ctx, &body.Task)
+		response, err := conditionalReadResponse(&in.Params, body, task.Updated)
+		if err != nil {
+			return nil, err
+		}
+		return &taskReadByIndexResponse{
+			Status: http.StatusOK,
+			ETag:   response.ETag,
+			Body:   response.Body,
+		}, nil
+	}
+	if !models.IsErrTaskDoesNotExist(err) {
+		return nil, translateDomainError(err)
+	}
+
+	s := db.NewSession()
+	defer s.Close()
+
+	// Otherwise 307/403 vs 404 lets callers probe retired indexes of projects they cannot read.
+	canReadProject, _, err := (&models.Project{ID: projectID}).CanRead(s, a)
 	if err != nil {
 		return nil, translateDomainError(err)
 	}
-	body := &taskReadOneBody{Task: *task, MaxPermission: models.Permission(maxPermission)}
-	convertTasksToMarkdown(ctx, &body.Task)
-	return conditionalReadResponse(&in.Params, body, task.Updated, maxPermission)
+	if !canReadProject {
+		return nil, errReadForbidden(a)
+	}
+
+	taskID, err := models.GetTaskIDByIndexAlias(s, projectID, in.Index)
+	if err != nil {
+		return nil, translateDomainError(err)
+	}
+
+	task = &models.Task{ID: taskID}
+	canRead, _, err := task.CanRead(s, a)
+	if err != nil {
+		return nil, translateDomainError(err)
+	}
+	if !canRead {
+		return nil, errReadForbidden(a)
+	}
+
+	location := &url.URL{
+		Path: GroupPrefix + "/projects/" + strconv.FormatInt(task.ProjectID, 10) +
+			"/tasks/by-index/" + strconv.FormatInt(task.Index, 10),
+	}
+	if ec := humabridge.EchoContextFrom(ctx); ec != nil {
+		location.RawQuery = (*ec).Request().URL.RawQuery
+	}
+	locationValue := location.String()
+	cacheControl := "no-store"
+	return &taskReadByIndexResponse{
+		Status:       http.StatusTemporaryRedirect,
+		Location:     &locationValue,
+		CacheControl: &cacheControl,
+	}, nil
 }
 
 func tasksCreate(ctx context.Context, in *struct {
@@ -176,19 +253,25 @@ func tasksCreate(ctx context.Context, in *struct {
 	}
 	task := &in.Body
 	task.ProjectID = in.Project // URL wins over body
-	if err := convertToHTML(ctx, &task.Description); err != nil {
+	if err := handler.DoCreate(ctx, withMarkdown(ctx, task, projectMentionScope(a, in.Project), &task.Description), a); err != nil {
 		return nil, translateDomainError(err)
 	}
-	if err := handler.DoCreate(ctx, task, a); err != nil {
+	if err := addPositionsToTasks(task); err != nil {
 		return nil, translateDomainError(err)
 	}
 	convertTasksToMarkdown(ctx, task)
 	return &singleBody[models.Task]{Body: task}, nil
 }
 
+func addPositionsToTasks(tasks ...*models.Task) error {
+	s := db.NewSession()
+	defer s.Close()
+	return models.AddPositionsToTasks(s, tasks)
+}
+
 // Body matches the read shape so AutoPatch's GET→PUT echo of max_permission validates.
 func tasksUpdate(ctx context.Context, in *struct {
-	ID     int64  `path:"projecttask"`
+	ID     int64  `path:"task"`
 	Format string `query:"format" enum:"html,markdown" doc:"How rich-text fields are exchanged. See the API description."`
 	Body   taskReadOneBody
 }) (*singleBody[models.Task], error) {
@@ -198,10 +281,7 @@ func tasksUpdate(ctx context.Context, in *struct {
 	}
 	task := &in.Body.Task
 	task.ID = in.ID // URL wins over body
-	if err := convertToHTML(ctx, &task.Description); err != nil {
-		return nil, translateDomainError(err)
-	}
-	if err := handler.DoUpdate(ctx, task, a); err != nil {
+	if err := handler.DoUpdate(ctx, withMarkdown(ctx, task, taskMentionScope(a, in.ID), &task.Description), a); err != nil {
 		return nil, translateDomainError(err)
 	}
 	convertTasksToMarkdown(ctx, task)
@@ -209,7 +289,7 @@ func tasksUpdate(ctx context.Context, in *struct {
 }
 
 func tasksDelete(ctx context.Context, in *struct {
-	ID int64 `path:"projecttask"`
+	ID int64 `path:"task"`
 }) (*emptyBody, error) {
 	a, err := authFromCtx(ctx)
 	if err != nil {
@@ -224,14 +304,14 @@ func tasksDelete(ctx context.Context, in *struct {
 // resolveProjectIdentifier turns the {project} path segment into a numeric
 // project id. A pure-digit value is always an id (mirroring v1's
 // ResolveProjectIdentifier middleware); anything else is looked up as a
-// case-insensitive identifier and 404s if unknown.
-func resolveProjectIdentifier(raw string) (int64, error) {
+// case-insensitive identifier among the projects a can read and 404s otherwise.
+func resolveProjectIdentifier(a web.Auth, raw string) (int64, error) {
 	if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		return id, nil
 	}
 	s := db.NewSession()
 	defer s.Close()
-	project, err := models.GetProjectSimpleByIdentifier(s, raw)
+	project, err := models.GetProjectSimpleByIdentifier(s, a, raw)
 	if err != nil {
 		return 0, translateDomainError(err)
 	}

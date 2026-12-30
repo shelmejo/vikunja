@@ -17,7 +17,9 @@
 package models
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"code.vikunja.io/api/pkg/license"
@@ -27,9 +29,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCanDoAPIRoute_BulkLabelTask(t *testing.T) {
-	// Reset apiTokenRoutes to isolate this test
+func resetAPITokenRoutes(t *testing.T) {
+	t.Helper()
+	previous, previousV2, previousNonCRUD := apiTokenRoutes, apiTokenRoutesV2, nonCRUDRoutes
+	t.Cleanup(func() { apiTokenRoutes, apiTokenRoutesV2, nonCRUDRoutes = previous, previousV2, previousNonCRUD })
 	apiTokenRoutes = make(map[string]APITokenRoute)
+	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	nonCRUDRoutes = make(map[string]map[string][]*RouteDetail)
+}
+
+func TestCanDoAPIRoute_BulkLabelTask(t *testing.T) {
+	resetAPITokenRoutes(t)
 
 	// Register the standard CRUD routes for tasks_labels first
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{
@@ -98,8 +108,7 @@ func TestStripAPIVersion(t *testing.T) {
 // would use. This is what lets a token scoped on `labels.read_one` authorise
 // both /api/v1/labels/{id} and /api/v2/labels/{id}.
 func TestCollectRoutesV2(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v2/labels"}, true)
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v2/labels/:id"}, true)
@@ -127,8 +136,7 @@ func TestCollectRoutesV2(t *testing.T) {
 // snake_case "time_entries" group (not the "other" catch-all, not a hyphenated
 // key the frontend's snake_case transform would mangle on save).
 func TestCollectRoutes_TimeEntriesV2(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v2/time-entries"}, true)
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v2/time-entries/:id"}, true)
@@ -156,8 +164,7 @@ func TestCollectRoutes_TimeEntriesV2(t *testing.T) {
 // v2-only groups (time_entries has no v1 counterpart) so token clients can
 // discover and grant them, without mutating the v1 table itself.
 func TestGetAPITokenRoutes_ExposesV2Only(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 	license.SetForTests([]license.Feature{license.FeatureTimeTracking})
 	defer license.ResetForTests()
 
@@ -182,8 +189,7 @@ func TestGetAPITokenRoutes_ExposesV2Only(t *testing.T) {
 // inside always-available groups (tasks.time_entries) — while validation and
 // authorisation of existing tokens stay unfiltered.
 func TestGetAPITokenRoutes_LicenseFilter(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/labels"}, true)
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/admin/users"}, true)
@@ -224,8 +230,7 @@ func TestGetAPITokenRoutes_LicenseFilter(t *testing.T) {
 // TestCanDoAPIRoute_TimeEntriesHyphenLegacy proves a token stored under the old
 // hyphenated "time-entries" key still validates and authorises — no migration.
 func TestCanDoAPIRoute_TimeEntriesHyphenLegacy(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v2/time-entries"}, true)
 
@@ -270,8 +275,7 @@ func TestGetRouteDetail_V2Verbs(t *testing.T) {
 // PATCH for every PUT — the matcher accepts it as an alias so token
 // holders aren't forced to use PUT exclusively.
 func TestCanDoAPIRoute_V2PatchAliasesPut(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 	apiTokenRoutes["caldav"] = APITokenRoute{
 		"access": &RouteDetail{Path: "/dav/*", Method: "ANY"},
 	}
@@ -295,6 +299,16 @@ func TestCanDoAPIRoute_V2PatchAliasesPut(t *testing.T) {
 		req := httptest.NewRequest("PATCH", "/api/v2/labels/:id", nil)
 		c := e.NewContext(req, httptest.NewRecorder())
 		assert.True(t, CanDoAPIRoute(c, token))
+	})
+
+	t.Run("PATCH needs the update permission", func(t *testing.T) {
+		CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v2/labels/:id"}, true)
+		readOnly := &APIToken{
+			APIPermissions: APIPermissions{"labels": []string{"read_one"}},
+		}
+		req := httptest.NewRequest("PATCH", "/api/v2/labels/:id", nil)
+		c := e.NewContext(req, httptest.NewRecorder())
+		assert.False(t, CanDoAPIRoute(c, readOnly))
 	})
 
 	t.Run("PATCH on a different path is rejected", func(t *testing.T) {
@@ -324,8 +338,7 @@ func TestCanDoAPIRoute_V2PatchAliasesPut(t *testing.T) {
 // one RouteDetail survives in the map — the special case in CanDoAPIRoute must
 // accept either path.
 func TestCanDoAPIRoute_V2TasksReadAll(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 	apiTokenRoutes["caldav"] = APITokenRoute{
 		"access": &RouteDetail{Path: "/dav/*", Method: "ANY"},
 	}
@@ -350,12 +363,27 @@ func TestCanDoAPIRoute_V2TasksReadAll(t *testing.T) {
 		c := e.NewContext(req, httptest.NewRecorder())
 		assert.True(t, CanDoAPIRoute(c, token))
 	})
+
+	t.Run("v1 list endpoints", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/tasks", "/api/v1/projects/:project/tasks"} {
+			req := httptest.NewRequest("GET", path, nil)
+			c := e.NewContext(req, httptest.NewRecorder())
+			assert.True(t, CanDoAPIRoute(c, token), path)
+		}
+	})
+
+	t.Run("single task read is not a list", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/tasks/:projecttask", "/api/v2/tasks/:task"} {
+			req := httptest.NewRequest("GET", path, nil)
+			c := e.NewContext(req, httptest.NewRecorder())
+			assert.False(t, CanDoAPIRoute(c, token), path)
+		}
+	})
 }
 
 // TestCollectRoutes_V2TasksBulkCreate pins the bulk create route to tasks.create_bulk instead of projects.tasks_bulk.
 func TestCollectRoutes_V2TasksBulkCreate(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{
 		Method: "POST",
@@ -376,8 +404,7 @@ func TestCollectRoutes_V2TasksBulkCreate(t *testing.T) {
 
 // TestCanDoAPIRoute_V2TasksBulkCreate verifies that tasks.create_bulk, not tasks.create, authorises the bulk create route.
 func TestCanDoAPIRoute_V2TasksBulkCreate(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	CollectRoutesForAPITokenUsage(echo.RouteInfo{
 		Method: "POST",
@@ -411,8 +438,7 @@ func TestCanDoAPIRoute_V2TasksBulkCreate(t *testing.T) {
 
 // Guards cross-group expansions (GHSA-9rg3-v78m-26q8).
 func TestCanDoAPIRoute_ExpandScopes(t *testing.T) {
-	apiTokenRoutes = make(map[string]APITokenRoute)
-	apiTokenRoutesV2 = make(map[string]APITokenRoute)
+	resetAPITokenRoutes(t)
 
 	for _, r := range []echo.RouteInfo{
 		{Method: "GET", Path: "/api/v1/tasks"},
@@ -422,7 +448,7 @@ func TestCanDoAPIRoute_ExpandScopes(t *testing.T) {
 		{Method: "GET", Path: "/api/v1/projects/:project/views/:view/tasks"},
 		{Method: "GET", Path: "/api/v1/projects/:project/views/:view/buckets"},
 		{Method: "GET", Path: "/api/v2/tasks"},
-		{Method: "GET", Path: "/api/v2/tasks/:projecttask"},
+		{Method: "GET", Path: "/api/v2/tasks/:task"},
 		{Method: "GET", Path: "/api/v2/projects/:project/tasks"},
 		{Method: "GET", Path: "/api/v2/projects/:project/tasks/by-index/:index"},
 		{Method: "GET", Path: "/api/v2/projects/:project/views/:view/tasks"},
@@ -470,6 +496,10 @@ func TestCanDoAPIRoute_ExpandScopes(t *testing.T) {
 	})
 
 	t.Run("repeated and comma-mixed expand params", func(t *testing.T) {
+		for _, q := range []string{"Expand=comments", "expand=subtasks&EXPAND=comments"} {
+			assert.False(t, do(t, "/api/v1/tasks?"+q, tasksOnly))
+			assert.True(t, do(t, "/api/v1/tasks?"+q, withScopes))
+		}
 		assert.False(t, do(t, "/api/v1/tasks?expand=subtasks&expand=comments", tasksOnly))
 		assert.True(t, do(t, "/api/v1/tasks?expand=subtasks&expand=comments", withScopes))
 		assert.False(t, do(t, "/api/v2/tasks?expand=buckets,reactions", tasksOnly))
@@ -491,7 +521,7 @@ func TestCanDoAPIRoute_ExpandScopes(t *testing.T) {
 			"/api/v1/projects/:project/tasks/by-index/:index",
 			"/api/v1/projects/:project/views/:view/tasks",
 			"/api/v1/projects/:project/views/:view/buckets",
-			"/api/v2/tasks/:projecttask",
+			"/api/v2/tasks/:task",
 			"/api/v2/projects/:project/tasks",
 			"/api/v2/projects/:project/tasks/by-index/:index",
 			"/api/v2/projects/:project/views/:view/tasks",
@@ -508,4 +538,192 @@ func TestCanDoAPIRoute_ExpandScopes(t *testing.T) {
 		assert.True(t, do(t, "/api/v1/projects?expand=comments", projectsToken),
 			"expand on a route which does not consume it must not require any scope")
 	})
+}
+
+func TestAPITokenRoutes_MCPAccessRegistered(t *testing.T) {
+	group, has := GetAPITokenRoutes()["mcp"]
+	require.True(t, has)
+	detail, has := group["access"]
+	require.True(t, has)
+	require.NotNil(t, detail)
+	assert.Equal(t, "/api/v2/mcp", detail.Path)
+	assert.Equal(t, http.MethodPost, detail.Method)
+}
+
+func TestPermissionsAreValid_MCPAccess(t *testing.T) {
+	require.NoError(t, PermissionsAreValid(APIPermissions{"mcp": {"access"}}))
+}
+
+func TestPermissionsAreValid_V1OnlyGroup(t *testing.T) {
+	require.NoError(t, PermissionsAreValid(APIPermissions{"caldav": {"access"}}))
+
+	err := PermissionsAreValid(APIPermissions{"caldav": {"nope"}})
+	invalid := &ErrInvalidAPITokenPermission{}
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "nope", invalid.Permission)
+
+	err = PermissionsAreValid(APIPermissions{"nope": {"access"}})
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "nope", invalid.Group)
+	assert.Empty(t, invalid.Permission, "an unknown group is rejected as a group")
+}
+
+func TestAPIToken_CanUseRoute(t *testing.T) {
+	prev := apiTokenRoutesV2["tasks"]
+	apiTokenRoutesV2["tasks"] = APITokenRoute{
+		"read_one": &RouteDetail{
+			Path:   "/api/v2/tasks/:projecttask",
+			Method: "GET",
+		},
+		"update": &RouteDetail{
+			Path:   "/api/v2/tasks/:projecttask",
+			Method: "PUT",
+		},
+	}
+	t.Cleanup(func() { apiTokenRoutesV2["tasks"] = prev })
+	token := &APIToken{
+		APIPermissions: APIPermissions{
+			"tasks": {
+				"read_one",
+				"update",
+			},
+		},
+	}
+	for _, method := range []string{
+		"GET",
+		"PUT",
+		"PATCH",
+	} {
+		assert.True(t, token.CanUseRoute("/api/v2/tasks/:projecttask", method))
+	}
+	assert.False(t, token.CanUseRoute("/api/v2/tasks/:projecttask", "DELETE"))
+	assert.False(t, token.CanUseRoute("/api/v2/tasks", "GET"))
+	var nilToken *APIToken
+	assert.False(t, nilToken.CanUseRoute("/api/v2/tasks/:projecttask", "GET"))
+}
+
+// GHSA-j5v7-qcwp-5g32
+func TestCollectRoutes_NonCRUDKeysIgnoreOrder(t *testing.T) {
+	routes := []echo.RouteInfo{
+		{Method: "GET", Path: "/api/v1/projects/:project/background"},
+		{Method: "DELETE", Path: "/api/v1/projects/:project/background"},
+		{Method: "DELETE", Path: "/api/v2/projects/:project/background"},
+		{Method: "GET", Path: "/api/v2/projects/:project/background"},
+	}
+	for name, order := range map[string][]int{"v1 first": {0, 1, 2, 3}, "v2 first": {2, 3, 1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			resetAPITokenRoutes(t)
+			for _, i := range order {
+				CollectRoutesForAPITokenUsage(routes[i], true)
+			}
+			for _, table := range []map[string]APITokenRoute{apiTokenRoutes, apiTokenRoutesV2} {
+				require.Contains(t, table["projects"], "background")
+				require.Contains(t, table["projects"], "background_delete")
+				assert.Equal(t, "GET", table["projects"]["background"].Method)
+				assert.Equal(t, "DELETE", table["projects"]["background_delete"].Method)
+			}
+		})
+	}
+}
+
+// Plugin routes collide once params are stripped; that must not crash startup.
+func TestCollectRoutes_PluginKeyCollisionSkipsRoute(t *testing.T) {
+	routes := []echo.RouteInfo{
+		{Method: "GET", Path: "/api/v1/plugins/foo/items"},
+		{Method: "GET", Path: "/api/v1/plugins/foo/items/:id"},
+	}
+	for name, order := range map[string][]int{"list first": {0, 1}, "detail first": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			resetAPITokenRoutes(t)
+			require.NotPanics(t, func() {
+				for _, i := range order {
+					CollectRoutesForAPITokenUsage(routes[i], true)
+				}
+			})
+			assert.Equal(t, APITokenRoute{
+				"foo_items": {Method: "GET", Path: "/api/v1/plugins/foo/items"},
+			}, apiTokenRoutes["plugins"])
+			assert.Empty(t, apiTokenRoutesV2)
+		})
+	}
+}
+
+func TestCollectRoutes_CoreKeyCollisionPanics(t *testing.T) {
+	resetAPITokenRoutes(t)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/projects/:project/background"}, true)
+	assert.Panics(t, func() {
+		CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/projects/background/:project"}, true)
+	})
+}
+
+func TestCollectRoutes_ExcludedGroupsStayUnscoped(t *testing.T) {
+	for _, route := range []echo.RouteInfo{
+		{Method: "GET", Path: "/api/v1/token/test"},
+		{Method: "GET", Path: "/api/v1/subscriptions/:entity/:entityID"},
+		{Method: "GET", Path: "/api/v1/tokens"},
+		{Method: "POST", Path: "/api/v1/tokens/:token/rotate"},
+		{Method: "GET", Path: "/api/v1/*"},
+		{Method: "POST", Path: "/api/v1/oauth/authorize"},
+		{Method: "GET", Path: "/api/v2/mcp"},
+		{Method: "GET", Path: "/api/v2/mcp/sse"},
+		{Method: "GET", Path: "/api/v1/user/settings/general"},
+	} {
+		t.Run(route.Method+" "+route.Path, func(t *testing.T) {
+			resetAPITokenRoutes(t)
+			CollectRoutesForAPITokenUsage(route, true)
+			assert.Empty(t, apiTokenRoutes)
+			assert.Empty(t, apiTokenRoutesV2)
+			assert.Empty(t, nonCRUDRoutes)
+		})
+	}
+}
+
+func TestCollectRoutes_SingleSegmentNonCRUD(t *testing.T) {
+	resetAPITokenRoutes(t)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/info"}, true)
+
+	assert.Equal(t, APITokenRoute{"info": {Method: "GET", Path: "/api/v1/info"}}, apiTokenRoutes["other"])
+	assert.NotContains(t, apiTokenRoutes, "info")
+}
+
+func TestIsStandardCRUDRoute_NoSegments(t *testing.T) {
+	assert.False(t, isStandardCRUDRoute("", []string{}, "GET"))
+}
+
+func TestCollectRoutes_NotificationsMarkAllAsRead(t *testing.T) {
+	resetAPITokenRoutes(t)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/notifications"}, true)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "POST", Path: "/api/v1/notifications"}, true)
+
+	notifications := apiTokenRoutes["notifications"]
+	require.Contains(t, notifications, "read_all")
+	require.Contains(t, notifications, "mark_all_as_read")
+	assert.Equal(t, "GET", notifications["read_all"].Method)
+	assert.Equal(t, "POST", notifications["mark_all_as_read"].Method)
+	assert.NotContains(t, notifications, "update")
+}
+
+func TestCollectRoutes_SingleActionNonCRUDKeepsBareKey(t *testing.T) {
+	resetAPITokenRoutes(t)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "POST", Path: "/api/v1/projects/:project/duplicate"}, true)
+
+	assert.Equal(t, APITokenRoute{
+		"duplicate": {Method: "POST", Path: "/api/v1/projects/:project/duplicate"},
+	}, apiTokenRoutes["projects"])
+}
+
+func TestCollectRoutes_PluginKeyCollisionLogsOnce(t *testing.T) {
+	logged := captureLog(t, "ERROR")
+	collisionLogs := func() int {
+		return strings.Count(logged(), "is not available to API tokens")
+	}
+
+	resetAPITokenRoutes(t)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/plugins/foo/items"}, true)
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "GET", Path: "/api/v1/plugins/foo/items/:id"}, true)
+	assert.Equal(t, 1, collisionLogs(), "the colliding route is reported")
+
+	// Re-runs the collision check for the subkey.
+	CollectRoutesForAPITokenUsage(echo.RouteInfo{Method: "POST", Path: "/api/v1/plugins/foo/items"}, true)
+	assert.Equal(t, 1, collisionLogs(), "an unrelated route must not repeat the report")
 }
